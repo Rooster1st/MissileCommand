@@ -1,0 +1,2148 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>LAST DEFENSE</title>
+<style>
+* { margin:0; padding:0; box-sizing:border-box; }
+body {
+  background:#000;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  min-height:100vh;
+  font-family:'Courier New', monospace;
+  overflow:hidden;
+  user-select:none;
+  -webkit-user-select:none;
+}
+#wrap { position:relative; }
+canvas { display:block; cursor:crosshair; touch-action:none; }
+#hud {
+  position:absolute; top:0; left:0; right:0;
+  display:flex; justify-content:space-between;
+  padding:8px 16px; pointer-events:none; z-index:5;
+}
+.hcol { text-align:center; }
+.hlabel {
+  font-size:clamp(14px, 2.2vw, 18px);
+  letter-spacing:3px; color:#ccc;
+  text-transform:uppercase;
+}
+.hval {
+  font-size:clamp(26px, 4vw, 34px);
+  font-weight:bold; color:#fff; letter-spacing:2px;
+  text-shadow: 0 0 8px rgba(255,255,255,0.5);
+}
+#wlabel {
+  color:#ff6600;
+  font-size:clamp(16px, 2.5vw, 22px);
+  letter-spacing:4px; margin-top:4px;
+  text-shadow: 0 0 8px #ff6600;
+}
+#ov {
+  position:absolute; inset:0;
+  background:rgba(0,0,0,0.9);
+  display:flex; flex-direction:column;
+  align-items:center; justify-content:center; z-index:20;
+  padding: 20px;
+}
+#ov h1 {
+  font-size:clamp(28px, 6vw, 52px);
+  letter-spacing:6px; color:#ff2200;
+  text-shadow:0 0 18px #ff2200,0 0 36px #ff5500;
+  margin-bottom:10px;
+  text-align:center;
+}
+.osub {
+  font-size:clamp(14px, 2vw, 18px);
+  letter-spacing:4px; color:#ff9900; margin-bottom:8px;
+}
+.ohi {
+  font-size:clamp(16px, 2.2vw, 20px);
+  letter-spacing:3px; color:#aaa; margin-bottom:20px;
+}
+.osc {
+  font-size:clamp(26px, 4.5vw, 38px);
+  letter-spacing:4px; color:#ffcc00; margin-bottom:18px;
+}
+.obtn {
+  background:none; border:2px solid #ff2200; color:#ff2200;
+  font-family:'Courier New',monospace;
+  font-size:clamp(16px, 2.8vw, 24px);
+  letter-spacing:4px; padding:16px 48px;
+  cursor:pointer; text-transform:uppercase;
+  margin-bottom:10px;
+}
+.obtn:hover, .obtn:active { background:#ff2200; color:#000; box-shadow:0 0 18px #ff2200; }
+.oinfo {
+  margin-top:24px;
+  font-size:clamp(15px, 2.2vw, 18px);
+  letter-spacing:2px; color:#cccccc; line-height:2.6;
+  text-align:center;
+  text-shadow: 0 0 6px rgba(255,255,255,0.2);
+}
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="c"></canvas>
+  <div id="hud">
+    <div class="hcol"><div class="hlabel">SCORE</div><div class="hval" id="hs">0</div></div>
+    <div class="hcol"><div id="wlabel">WAVE 1</div></div>
+    <div class="hcol"><div class="hlabel">HI-SCORE</div><div class="hval" id="hh">0</div></div>
+  </div>
+  <div id="ov">
+    <h1>LAST DEFENSE</h1>
+    <div class="osub">PROTECT YOUR CITIES</div>
+    <div class="ohi" id="ovhi">HI-SCORE: 0</div>
+    <button class="obtn" onclick="startGame()">PLAY GAME</button>
+    <div class="oinfo">CLICK OR TAP TO LAUNCH MISSILES<br>NEAREST BATTERY FIRES AUTOMATICALLY<br>PROTECT YOUR SIX CITIES</div>
+  </div>
+</div>
+<script>
+// ====== CANVAS SETUP ======
+const cv  = document.getElementById('c');
+const ctx = cv.getContext('2d');
+const ov  = document.getElementById('ov');
+const wrap= document.getElementById('wrap');
+
+let W, H, GY, SC, TSC;
+
+function resize() {
+  const mw = Math.min(window.innerWidth,  900);
+  const mh = Math.min(window.innerHeight, 700);
+  if (mw/mh > 4/3) { H = mh; W = Math.floor(H*4/3); }
+  else              { W = mw; H = Math.floor(W*3/4); }
+  cv.width = W; cv.height = H;
+  SC  = W / 900;
+  // TSC: text scale with a floor so text stays readable on small phones
+  TSC = Math.max(SC, 0.65);
+  GY = H - Math.floor(80*SC);
+  wrap.style.width  = W + 'px';
+  wrap.style.height = H + 'px';
+}
+resize();
+window.addEventListener('resize', () => { resize(); if (phase !== 'title') layoutPositions(); });
+
+// ====== AUDIO ======
+// Convert #rrggbb to rgba(r,g,b,a)
+function hexAlpha(hex, a) {
+  const r = parseInt(hex.slice(1,3),16);
+  const g = parseInt(hex.slice(3,5),16);
+  const b = parseInt(hex.slice(5,7),16);
+  return `rgba(${r},${g},${b},${a.toFixed(3)})`;
+}
+
+const AC = new (window.AudioContext || window.webkitAudioContext)();
+function unlockAudio() { if (AC.state === 'suspended') AC.resume(); }
+
+function playBeep(freq, dur, type, vol, freqMult) {
+  const o = AC.createOscillator(), g = AC.createGain();
+  o.connect(g); g.connect(AC.destination);
+  o.type = type || 'square';
+  o.frequency.value = freq;
+  if (freqMult) o.frequency.exponentialRampToValueAtTime(freq * freqMult, AC.currentTime + dur);
+  g.gain.setValueAtTime(vol || 0.07, AC.currentTime);
+  g.gain.exponentialRampToValueAtTime(0.001, AC.currentTime + dur);
+  o.start(); o.stop(AC.currentTime + dur);
+}
+
+function playNoise(dur, lowpass, vol, decay) {
+  const n = Math.floor(AC.sampleRate * dur);
+  const buf = AC.createBuffer(1, n, AC.sampleRate);
+  const d = buf.getChannelData(0);
+  for (let i = 0; i < n; i++) d[i] = (Math.random()*2-1) * Math.pow(1 - i/n, decay||0.8);
+  const src = AC.createBufferSource(), g = AC.createGain(), f = AC.createBiquadFilter();
+  f.type = 'lowpass'; f.frequency.value = lowpass || 250;
+  src.buffer = buf; src.connect(f); f.connect(g); g.connect(AC.destination);
+  g.gain.setValueAtTime(vol || 0.3, AC.currentTime);
+  g.gain.exponentialRampToValueAtTime(0.001, AC.currentTime + dur);
+  src.start(); src.stop(AC.currentTime + dur);
+}
+
+function sndLaunch(i) {
+  unlockAudio();
+  const t = AC.currentTime;
+
+  // Low rumble / rocket roar - filtered noise base
+  const rn = Math.floor(AC.sampleRate * 0.6);
+  const rbuf = AC.createBuffer(1, rn, AC.sampleRate);
+  const rd = rbuf.getChannelData(0);
+  for (let j = 0; j < rn; j++) rd[j] = (Math.random()*2-1) * Math.pow(1 - j/rn, 0.4);
+  const rsrc = AC.createBufferSource();
+  const rFilter = AC.createBiquadFilter();
+  const rGain = AC.createGain();
+  rFilter.type = 'bandpass';
+  rFilter.frequency.value = 120;
+  rFilter.Q.value = 0.8;
+  rsrc.buffer = rbuf;
+  rsrc.connect(rFilter); rFilter.connect(rGain); rGain.connect(AC.destination);
+  rGain.gain.setValueAtTime(0, t);
+  rGain.gain.linearRampToValueAtTime(0.9, t + 0.05);
+  rGain.gain.exponentialRampToValueAtTime(0.001, t + 0.6);
+  rsrc.start(t); rsrc.stop(t + 0.6);
+
+  // High crackle / exhaust hiss
+  const hn = Math.floor(AC.sampleRate * 0.5);
+  const hbuf = AC.createBuffer(1, hn, AC.sampleRate);
+  const hd = hbuf.getChannelData(0);
+  for (let j = 0; j < hn; j++) hd[j] = (Math.random()*2-1) * Math.pow(1 - j/hn, 0.6);
+  const hsrc = AC.createBufferSource();
+  const hFilter = AC.createBiquadFilter();
+  const hGain = AC.createGain();
+  hFilter.type = 'highpass';
+  hFilter.frequency.value = 1800;
+  hsrc.buffer = hbuf;
+  hsrc.connect(hFilter); hFilter.connect(hGain); hGain.connect(AC.destination);
+  hGain.gain.setValueAtTime(0, t);
+  hGain.gain.linearRampToValueAtTime(0.25, t + 0.03);
+  hGain.gain.exponentialRampToValueAtTime(0.001, t + 0.45);
+  hsrc.start(t); hsrc.stop(t + 0.5);
+
+  // Whoosh sweep - pitch-dropping tone to give sense of speed
+  const wo = AC.createOscillator();
+  const wg = AC.createGain();
+  const wf = AC.createBiquadFilter();
+  wf.type = 'bandpass'; wf.frequency.value = 400; wf.Q.value = 2;
+  wo.connect(wf); wf.connect(wg); wg.connect(AC.destination);
+  wo.type = 'sawtooth';
+  const baseFreq = [320, 260, 220][i];
+  wo.frequency.setValueAtTime(baseFreq * 2.5, t);
+  wo.frequency.exponentialRampToValueAtTime(baseFreq * 0.4, t + 0.55);
+  wg.gain.setValueAtTime(0, t);
+  wg.gain.linearRampToValueAtTime(0.18, t + 0.04);
+  wg.gain.exponentialRampToValueAtTime(0.001, t + 0.55);
+  wo.start(t); wo.stop(t + 0.6);
+
+  // Sharp initial thump on launch
+  const tn2 = Math.floor(AC.sampleRate * 0.12);
+  const tbuf = AC.createBuffer(1, tn2, AC.sampleRate);
+  const td = tbuf.getChannelData(0);
+  for (let j = 0; j < tn2; j++) td[j] = (Math.random()*2-1) * Math.pow(1 - j/tn2, 2.5);
+  const tsrc = AC.createBufferSource();
+  const tFilter = AC.createBiquadFilter();
+  const tGain = AC.createGain();
+  tFilter.type = 'lowpass'; tFilter.frequency.value = 180;
+  tsrc.buffer = tbuf;
+  tsrc.connect(tFilter); tFilter.connect(tGain); tGain.connect(AC.destination);
+  tGain.gain.setValueAtTime(1.2, t);
+  tGain.gain.exponentialRampToValueAtTime(0.001, t + 0.12);
+  tsrc.start(t); tsrc.stop(t + 0.15);
+}
+function sndPlayerBoom() {
+  const t = AC.currentTime;
+
+  // Sharp crack - high frequency snap
+  const cn = Math.floor(AC.sampleRate * 0.08);
+  const cbuf = AC.createBuffer(1, cn, AC.sampleRate);
+  const cd = cbuf.getChannelData(0);
+  for (let j = 0; j < cn; j++) cd[j] = (Math.random()*2-1) * Math.pow(1 - j/cn, 1.2);
+  const csrc = AC.createBufferSource();
+  const cf = AC.createBiquadFilter(); cf.type = 'bandpass'; cf.frequency.value = 2400; cf.Q.value = 1.5;
+  const cg = AC.createGain();
+  csrc.buffer = cbuf; csrc.connect(cf); cf.connect(cg); cg.connect(AC.destination);
+  cg.gain.setValueAtTime(0.7, t);
+  cg.gain.exponentialRampToValueAtTime(0.001, t + 0.08);
+  csrc.start(t); csrc.stop(t + 0.1);
+
+  // Mid punch - the body of the explosion
+  const mn = Math.floor(AC.sampleRate * 0.35);
+  const mbuf = AC.createBuffer(1, mn, AC.sampleRate);
+  const md = mbuf.getChannelData(0);
+  for (let j = 0; j < mn; j++) md[j] = (Math.random()*2-1) * Math.pow(1 - j/mn, 1.0);
+  const msrc = AC.createBufferSource();
+  const mf = AC.createBiquadFilter(); mf.type = 'bandpass'; mf.frequency.value = 380; mf.Q.value = 0.7;
+  const mg = AC.createGain();
+  msrc.buffer = mbuf; msrc.connect(mf); mf.connect(mg); mg.connect(AC.destination);
+  mg.gain.setValueAtTime(0, t);
+  mg.gain.linearRampToValueAtTime(0.55, t + 0.01);
+  mg.gain.exponentialRampToValueAtTime(0.001, t + 0.35);
+  msrc.start(t); msrc.stop(t + 0.38);
+
+  // Tonal ring - gives it that satisfying sci-fi "pop"
+  const ro = AC.createOscillator();
+  const rg = AC.createGain();
+  ro.connect(rg); rg.connect(AC.destination);
+  ro.type = 'sine';
+  ro.frequency.setValueAtTime(900, t);
+  ro.frequency.exponentialRampToValueAtTime(180, t + 0.25);
+  rg.gain.setValueAtTime(0.22, t);
+  rg.gain.exponentialRampToValueAtTime(0.001, t + 0.28);
+  ro.start(t); ro.stop(t + 0.3);
+}
+function sndBoom(big)  { playNoise(big?0.55:0.32, big?90:200, big?0.5:0.26, 0.8); }
+
+function sndAirRaid() {
+  const t = AC.currentTime;
+  const duration = 6.0; // total siren duration in seconds
+  const cycles = 4;     // number of wail up-down cycles
+
+  // Main siren wail - oscillator that sweeps up and down
+  const siren = AC.createOscillator();
+  const sirenGain = AC.createGain();
+  const sirenFilter = AC.createBiquadFilter();
+  sirenFilter.type = 'bandpass';
+  sirenFilter.frequency.value = 800;
+  sirenFilter.Q.value = 0.8;
+  siren.connect(sirenFilter);
+  sirenFilter.connect(sirenGain);
+  sirenGain.connect(AC.destination);
+  siren.type = 'sawtooth';
+
+  // Schedule frequency sweeps - each cycle goes up then down
+  const cycleLen = duration / cycles;
+  for (let i = 0; i < cycles; i++) {
+    const ct = t + i * cycleLen;
+    siren.frequency.setValueAtTime(380, ct);
+    siren.frequency.linearRampToValueAtTime(920, ct + cycleLen * 0.5);
+    siren.frequency.linearRampToValueAtTime(380, ct + cycleLen);
+  }
+
+  // Gain envelope - fade in, hold, fade out
+  sirenGain.gain.setValueAtTime(0, t);
+  sirenGain.gain.linearRampToValueAtTime(0.35, t + 0.3);
+  sirenGain.gain.setValueAtTime(0.35, t + duration - 0.5);
+  sirenGain.gain.linearRampToValueAtTime(0, t + duration);
+  siren.start(t);
+  siren.stop(t + duration);
+
+  // Second harmonic layer - adds body/richness
+  const siren2 = AC.createOscillator();
+  const gain2 = AC.createGain();
+  siren2.connect(gain2); gain2.connect(AC.destination);
+  siren2.type = 'square';
+  for (let i = 0; i < cycles; i++) {
+    const ct = t + i * cycleLen;
+    siren2.frequency.setValueAtTime(190, ct);
+    siren2.frequency.linearRampToValueAtTime(460, ct + cycleLen * 0.5);
+    siren2.frequency.linearRampToValueAtTime(190, ct + cycleLen);
+  }
+  gain2.gain.setValueAtTime(0, t);
+  gain2.gain.linearRampToValueAtTime(0.12, t + 0.3);
+  gain2.gain.setValueAtTime(0.12, t + duration - 0.5);
+  gain2.gain.linearRampToValueAtTime(0, t + duration);
+  siren2.start(t);
+  siren2.stop(t + duration);
+
+  // Mechanical motor noise - low rumble underneath the wail
+  const motorN = Math.floor(AC.sampleRate * duration);
+  const motorBuf = AC.createBuffer(1, motorN, AC.sampleRate);
+  const motorD = motorBuf.getChannelData(0);
+  for (let j = 0; j < motorN; j++) motorD[j] = (Math.random() * 2 - 1) * 0.4;
+  const motorSrc = AC.createBufferSource();
+  const motorF = AC.createBiquadFilter(); motorF.type = 'lowpass'; motorF.frequency.value = 180;
+  const motorG = AC.createGain();
+  motorSrc.buffer = motorBuf;
+  motorSrc.connect(motorF); motorF.connect(motorG); motorG.connect(AC.destination);
+  motorG.gain.setValueAtTime(0, t);
+  motorG.gain.linearRampToValueAtTime(0.08, t + 0.4);
+  motorG.gain.setValueAtTime(0.08, t + duration - 0.6);
+  motorG.gain.linearRampToValueAtTime(0, t + duration);
+  motorSrc.start(t); motorSrc.stop(t + duration);
+
+  // Doppler-effect amplitude modulation - makes it feel like rotating horn
+  const lfo = AC.createOscillator();
+  const lfoGain = AC.createGain();
+  const lfoDepth = AC.createGain();
+  lfo.frequency.value = 6.5; // rotations per second
+  lfoGain.gain.value = 0.25;
+  lfo.connect(lfoGain);
+  lfoGain.connect(lfoDepth.gain);
+  lfoDepth.connect(sirenGain);
+  lfo.start(t); lfo.stop(t + duration);
+}
+let lastCitySound = 0;
+function sndCity() {
+  const now = AC.currentTime;
+  if (now - lastCitySound < 0.2) return;
+  lastCitySound = now;
+
+  // 1. Sub-bass shockwave thump - felt more than heard
+  const subN = Math.floor(AC.sampleRate * 0.5);
+  const subBuf = AC.createBuffer(1, subN, AC.sampleRate);
+  const subD = subBuf.getChannelData(0);
+  for (let j = 0; j < subN; j++) subD[j] = (Math.random()*2-1) * Math.pow(1 - j/subN, 1.8);
+  const subSrc = AC.createBufferSource();
+  const subF = AC.createBiquadFilter(); subF.type = 'lowpass'; subF.frequency.value = 60;
+  const subG = AC.createGain();
+  subSrc.buffer = subBuf; subSrc.connect(subF); subF.connect(subG); subG.connect(AC.destination);
+  subG.gain.setValueAtTime(2.5, now);
+  subG.gain.exponentialRampToValueAtTime(0.001, now + 0.5);
+  subSrc.start(now); subSrc.stop(now + 0.55);
+
+  // 2. Deep mid-range explosion body - long rumbling decay
+  const midN = Math.floor(AC.sampleRate * 1.8);
+  const midBuf = AC.createBuffer(1, midN, AC.sampleRate);
+  const midD = midBuf.getChannelData(0);
+  for (let j = 0; j < midN; j++) midD[j] = (Math.random()*2-1) * Math.pow(1 - j/midN, 0.55);
+  const midSrc = AC.createBufferSource();
+  const midF = AC.createBiquadFilter(); midF.type = 'bandpass'; midF.frequency.value = 140; midF.Q.value = 0.6;
+  const midG = AC.createGain();
+  midSrc.buffer = midBuf; midSrc.connect(midF); midF.connect(midG); midG.connect(AC.destination);
+  midG.gain.setValueAtTime(0, now);
+  midG.gain.linearRampToValueAtTime(1.2, now + 0.02);
+  midG.gain.exponentialRampToValueAtTime(0.001, now + 1.8);
+  midSrc.start(now); midSrc.stop(now + 1.9);
+
+  // 3. Structural crumble - debris and masonry crackling
+  const crkN = Math.floor(AC.sampleRate * 1.2);
+  const crkBuf = AC.createBuffer(1, crkN, AC.sampleRate);
+  const crkD = crkBuf.getChannelData(0);
+  for (let j = 0; j < crkN; j++) crkD[j] = (Math.random()*2-1) * Math.pow(1 - j/crkN, 0.4);
+  const crkSrc = AC.createBufferSource();
+  const crkF = AC.createBiquadFilter(); crkF.type = 'bandpass'; crkF.frequency.value = 600; crkF.Q.value = 0.8;
+  const crkG = AC.createGain();
+  crkSrc.buffer = crkBuf; crkSrc.connect(crkF); crkF.connect(crkG); crkG.connect(AC.destination);
+  crkG.gain.setValueAtTime(0, now);
+  crkG.gain.linearRampToValueAtTime(0.45, now + 0.01);
+  crkG.gain.exponentialRampToValueAtTime(0.001, now + 1.2);
+  crkSrc.start(now); crkSrc.stop(now + 1.3);
+
+  // 4. Sharp initial detonation crack
+  const detN = Math.floor(AC.sampleRate * 0.06);
+  const detBuf = AC.createBuffer(1, detN, AC.sampleRate);
+  const detD = detBuf.getChannelData(0);
+  for (let j = 0; j < detN; j++) detD[j] = (Math.random()*2-1) * Math.pow(1 - j/detN, 3.0);
+  const detSrc = AC.createBufferSource();
+  const detF = AC.createBiquadFilter(); detF.type = 'highpass'; detF.frequency.value = 1000;
+  const detG = AC.createGain();
+  detSrc.buffer = detBuf; detSrc.connect(detF); detF.connect(detG); detG.connect(AC.destination);
+  detG.gain.setValueAtTime(1.8, now);
+  detG.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
+  detSrc.start(now); detSrc.stop(now + 0.08);
+
+  // 5. Pitch-dropping boom tone for cinematic weight
+  const boomO = AC.createOscillator(), boomG = AC.createGain();
+  boomO.connect(boomG); boomG.connect(AC.destination);
+  boomO.type = 'sine';
+  boomO.frequency.setValueAtTime(55, now);
+  boomO.frequency.exponentialRampToValueAtTime(18, now + 1.0);
+  boomG.gain.setValueAtTime(0.5, now);
+  boomG.gain.exponentialRampToValueAtTime(0.001, now + 1.2);
+  boomO.start(now); boomO.stop(now + 1.3);
+}
+function sndBatDie()   { playBeep(200, 0.5, 'sawtooth', 0.25, 0.2); }
+
+function sndBomberEngine() {
+  // Low droning engine sound
+  const now = AC.currentTime;
+  const o = AC.createOscillator(), g = AC.createGain();
+  const o2 = AC.createOscillator(), g2 = AC.createGain();
+  o.type = 'sawtooth'; o.frequency.value = 62;
+  o2.type = 'sawtooth'; o2.frequency.value = 67;
+  o.connect(g); g.connect(AC.destination);
+  o2.connect(g2); g2.connect(AC.destination);
+  g.gain.setValueAtTime(0,now); g.gain.linearRampToValueAtTime(0.08,now+0.05);
+  g.gain.setValueAtTime(0.08,now+0.25); g.gain.linearRampToValueAtTime(0,now+0.35);
+  g2.gain.setValueAtTime(0,now); g2.gain.linearRampToValueAtTime(0.06,now+0.05);
+  g2.gain.setValueAtTime(0.06,now+0.25); g2.gain.linearRampToValueAtTime(0,now+0.35);
+  o.start(now); o.stop(now+0.4);
+  o2.start(now); o2.stop(now+0.4);
+}
+
+function sndSatelliteBlip() {
+  const now = AC.currentTime;
+  [880, 1100].forEach((f, i) => {
+    const o = AC.createOscillator(), g = AC.createGain();
+    o.type = 'sine'; o.frequency.value = f;
+    o.connect(g); g.connect(AC.destination);
+    const t = now + i * 0.09;
+    g.gain.setValueAtTime(0,t); g.gain.linearRampToValueAtTime(0.12,t+0.02);
+    g.gain.exponentialRampToValueAtTime(0.001,t+0.12);
+    o.start(t); o.stop(t+0.15);
+  });
+}
+
+function sndSmartBombEvade() {
+  // Quick pitch-rising blip when smart bomb dodges
+  playBeep(300, 0.08, 'square', 0.05, 0.06);
+}
+function sndFanfare() {
+  [523, 659, 784, 1047].forEach((f, i) => {
+    const o = AC.createOscillator(), g = AC.createGain();
+    o.connect(g); g.connect(AC.destination);
+    o.type = 'sine'; o.frequency.value = f;
+    const t = AC.currentTime + i * 0.18;
+    g.gain.setValueAtTime(0, t);
+    g.gain.linearRampToValueAtTime(0.18, t + 0.05);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.3);
+    o.start(t); o.stop(t + 0.35);
+  });
+}
+
+// ====== GAME STATE ======
+// phase: 'title' | 'attract' | 'waveannounce' | 'playing' | 'waveend' | 'bonus' | 'gameover'
+let phase = 'title';
+let score = 0, hiScore = parseInt(localStorage.getItem('mc_hi') || '0');
+let wave  = 1;
+
+// Wave colour palettes [skyTop, skyBot, groundCol, horizonCol]
+const WAVE_PALETTES = [
+  ['#00000a','#000820','#3a5a3a','#5a8a5a'],  // 1 - dark blue/green
+  ['#0a0020','#000a10','#2a5a2a','#4a7a4a'],  // 2 - purple-blue
+  ['#0a0000','#1a0010','#4a3a1a','#7a6a2a'],  // 3 - red-black/tan
+  ['#000a00','#001808','#2a4a1a','#4a7a2a'],  // 4 - green
+  ['#10000a','#080010','#3a2a3a','#6a4a6a'],  // 5 - magenta-dark
+  ['#0a0800','#080400','#4a3a0a','#8a7a1a'],  // 6 - amber
+];
+let wavePalette = WAVE_PALETTES[0];
+
+// Layout positions (recomputed on resize)
+let batPositions = [], cityPositions = [];
+const BAT_COLORS  = ['#00ffff', '#ffffff', '#ffff00'];
+const ENEMY_COLS  = ['#ff4444', '#ff8800', '#ff44ff', '#44ff88'];
+const MAX_AMMO    = 10;
+const BLAST_COLS  = ['#ff8800', '#ff4400', '#ffff44'];
+
+// Entity arrays
+let batteries  = [];  // {x,y,ammo,alive,col,idx}
+let cities     = [];  // {x, alive}
+let emis       = [];  // enemy missiles
+let pmis       = [];  // player missiles
+let exps       = [];  // explosions
+let parts      = [];  // particles
+let mushrooms  = [];  // mushroom clouds
+let stars      = [];
+let mountains  = [];
+let satellites = [];  // {x,y,vx,alive,col,points}
+let bombers    = [];  // {x,y,vx,alive,col,points,dropTick,dropEvery}
+let smartBombs = [];  // {x,y,vx,vy,tx,ty,alive,col,trail,evasion}
+
+// Wave state - arcade accurate
+let toSpawn=0, spawned=0, launchTimer=0;
+let hasBomber=false, hasSatellite=false;
+let bomberChance=0, satelliteChance=0;
+
+// Arcade 8-object limit
+const MAX_ACTIVE_ENEMIES = 8;
+function activeEnemyCount() {
+  return emis.filter(m=>!m.dead).length
+       + smartBombs.filter(s=>s.alive).length
+       + (hasBomber ? 1 : 0)
+       + (hasSatellite ? 1 : 0);
+}
+
+// Phase timers
+let phaseTimer = 0;
+let bonusTick = 0;
+let bonusMissiles = [];   // {batIdx, ammo} - missiles to fire off
+let bonusCities   = [];   // {x, scored, labelAlpha, labelY} - cities to award
+let bonusStage    = 0;    // 0=missiles, 1=cities, 2=done
+let bonusFiredCount = 0;
+let bonusLabelFlashes = []; // {x, y, text, alpha, vy}
+let nextBonusCityAt = 8000;
+let cityBank = 0; // bonus cities earned but waiting for a free slot
+
+// Attract mode
+let attractTimer = 0;
+
+// RAF id so we can cancel on restart
+let rafId = null;
+
+// ====== LAYOUT ======
+function layoutPositions() {
+  batPositions  = [W*0.1, W*0.5, W*0.9];
+  cityPositions = [W*0.22, W*0.32, W*0.42, W*0.58, W*0.68, W*0.78];
+  // Update live entity positions on resize
+  if (batteries.length) batteries.forEach((b,i) => { b.x = batPositions[i]; b.y = GY - 4*SC; });
+  if (cities.length)    cities.forEach((c,i)    => { c.x = cityPositions[i]; });
+}
+
+function genStars() {
+  stars = [];
+  for (let i = 0; i < 120; i++)
+    stars.push({ x: Math.random()*W, y: Math.random()*(GY-30),
+                 r: Math.random()*1.4+0.3, phase: Math.random()*6.28, spd: Math.random()*0.025+0.006 });
+}
+
+function genMountains() {
+  mountains = [{x:.05,h:.07},{x:.12,h:.12},{x:.20,h:.06},{x:.35,h:.09},
+               {x:.45,h:.14},{x:.55,h:.08},{x:.65,h:.11},{x:.75,h:.06},
+               {x:.88,h:.13},{x:.97,h:.07}];
+}
+
+// ====== START / INIT ======
+function startGame() {
+  unlockAudio();
+  ov.style.display = 'none';
+  if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
+
+  phase  = 'waveannounce';
+  score  = 0;
+  wave   = 1;
+  emis=[]; pmis=[]; exps=[]; parts=[]; mushrooms=[];
+  satellites=[]; bombers=[]; smartBombs=[];
+  phaseTimer=0; bonusTick=0; bonusMissiles=[]; bonusCities=[]; bonusStage=0; bonusFiredCount=0; bonusLabelFlashes=[];
+  nextBonusCityAt = 8000; cityBank = 0;
+
+  layoutPositions();
+  genStars();
+  genMountains();
+
+  batteries = batPositions.map((x, i) => ({
+    x, y: GY - 4*SC, ammo: MAX_AMMO, alive: true, col: BAT_COLORS[i], idx: i
+  }));
+  cities = cityPositions.map(x => ({ x, alive: true }));
+
+  wavePalette = WAVE_PALETTES[(wave - 1) % WAVE_PALETTES.length];
+  updateHUD();
+  updateAmmoUI();
+  rafId = requestAnimationFrame(loop);
+}
+
+function initWave() {
+  // Missile count scales with wave (arcade: ~10 base + ~4 per wave)
+  toSpawn  = 8 + wave * 2;
+  spawned  = 0;
+  // Launch timer: random 20-60 frames (arcade accurate)
+  launchTimer = 20 + Math.floor(Math.random() * 40);
+  hasBomber = false;
+  hasSatellite = false;
+  // Bomber appears wave 3+
+  bomberChance = wave >= 3 ? Math.min(0.008, 0.002 + wave * 0.0005) : 0;
+  // Satellite appears wave 5+
+  satelliteChance = wave >= 5 ? Math.min(0.005, 0.001 + wave * 0.0003) : 0;
+  document.getElementById('wlabel').textContent = 'WAVE ' + wave;
+}
+
+// Arcade wave speed table
+function waveSpeed() {
+  // Returns base speed multiplier matching arcade difficulty table
+  const table = [
+    0.55,  // wave 1
+    0.60,  // wave 2
+    0.70,  // wave 3
+    0.80,  // wave 4
+    0.95,  // wave 5
+    1.10,  // wave 6
+    1.30,  // wave 7
+    1.50,  // wave 8
+    1.75,  // wave 9
+    2.00,  // wave 10
+    2.30,  // wave 11
+    2.60,  // wave 12
+    3.00,  // wave 13
+    3.40,  // wave 14
+    3.80,  // wave 15
+  ];
+  return (table[Math.min(wave-1, table.length-1)] || 4.0) * SC;
+}
+
+// Arcade MIRV probability table
+function mirvChance() {
+  if (wave <= 4)  return 0;
+  if (wave <= 7)  return 0.10;
+  if (wave <= 10) return 0.20;
+  if (wave <= 13) return 0.30;
+  return 0.45;
+}
+
+// Arcade target selection: cities weighted 3x over batteries
+function pickTarget() {
+  const cityTargets = cities.filter(c=>c.alive).map(c=>({x:c.x,y:GY}));
+  const batTargets  = batteries.filter(b=>b.alive).map(b=>({x:b.x,y:b.y}));
+  // Weight cities 3:1 over batteries
+  const pool = [...cityTargets,...cityTargets,...cityTargets,...batTargets];
+  if (!pool.length) return null;
+  return pool[Math.floor(Math.random()*pool.length)];
+}
+
+// ====== PLAYER FIRING ======
+function nearestBattery(tx, ty) {
+  let best = -1, bd = Infinity;
+  batteries.forEach((b, i) => {
+    if (!b.alive || b.ammo <= 0) return;
+    const d = Math.hypot(tx - b.x, ty - b.y);
+    if (d < bd) { bd = d; best = i; }
+  });
+  return best;
+}
+
+function fire(tx, ty) {
+  if (phase !== 'playing' && phase !== 'bonus') return;
+  const bi = nearestBattery(tx, ty);
+  if (bi < 0) return;
+  const b = batteries[bi];
+  const dx = tx - b.x, dy = ty - b.y, dist = Math.hypot(dx, dy);
+  if (dist < 2) return;
+  b.ammo--;
+  updateAmmoUI();
+  const spd = 4.8 * SC;
+  pmis.push({
+    x: b.x, y: b.y, tx, ty,
+    vx: dx/dist * spd, vy: dy/dist * spd,
+    trail: [], col: b.col, done: false
+  });
+  sndLaunch(bi);
+}
+
+cv.addEventListener('click', e => {
+  unlockAudio();
+  const r = cv.getBoundingClientRect();
+  fire((e.clientX - r.left)*(W/r.width), (e.clientY - r.top)*(H/r.height));
+});
+cv.addEventListener('touchstart', e => {
+  e.preventDefault(); unlockAudio();
+  const r = cv.getBoundingClientRect();
+  for (const t of e.changedTouches)
+    fire((t.clientX - r.left)*(W/r.width), (t.clientY - r.top)*(H/r.height));
+}, { passive: false });
+
+// ====== ENEMY SPAWNING ======
+function spawnEnemy() {
+  const t = pickTarget();
+  if (!t) return;
+  const sx = Math.random() * W;
+  const dx = t.x - sx, dy = t.y, dist = Math.hypot(dx, dy) || 1;
+  // Speed: base wave speed ± 30% random variance
+  const spd = waveSpeed() * (0.9 + Math.random() * 0.2);
+  const col = ENEMY_COLS[Math.floor(Math.random() * Math.min(4, 1 + Math.floor(wave/2)))];
+  const isMirv = Math.random() < mirvChance();
+  emis.push({
+    x: sx, y: 0, tx: t.x, ty: t.y,
+    vx: dx/dist * spd, vy: dy/dist * spd,
+    trail: [], col,
+    isMirv, splitY: H * (0.28 + Math.random()*0.32),
+    dead: false
+  });
+}
+
+function spawnSatellite() {
+  if (hasSatellite) return;
+  const fromLeft = Math.random() < 0.5;
+  const y = H * (0.04 + Math.random() * 0.12);
+  // Satellites travel faster than bombers, harder to hit
+  const spd = (2.0 + wave * 0.12) * SC;
+  const points = 100 * Math.min(6, Math.ceil(wave/2));
+  // Satellite drops 1-2 missiles as it crosses
+  const dropCount = 1 + (wave >= 8 ? 1 : 0);
+  hasSatellite = true;
+  satellites.push({
+    x: fromLeft ? -30*SC : W+30*SC,
+    y, vx: fromLeft ? spd : -spd,
+    alive: true, col: '#aaffff', points,
+    blipTick: 0, dropCount, dropped: 0,
+    dropAt: [0.3 + Math.random()*0.2, 0.6 + Math.random()*0.2].map(f=>W*f)
+  });
+  sndSatelliteBlip();
+}
+
+function spawnBomber() {
+  if (hasBomber) return;
+  const fromLeft = Math.random() < 0.5;
+  const y = H * (0.08 + Math.random() * 0.14);
+  const spd = (0.9 + wave * 0.08) * SC;
+  // Bomber drops 3-6 missiles (scales with wave)
+  const drops = 3 + Math.min(3, Math.floor(wave/3));
+  const dropEvery = Math.max(50, 140 - wave * 8);
+  hasBomber = true;
+  bombers.push({
+    x: fromLeft ? -40*SC : W+40*SC,
+    y, vx: fromLeft ? spd : -spd,
+    alive: true, col: '#ffaa44', points: 250,
+    dropTick: dropEvery, dropEvery,
+    maxDrops: drops, dropped: 0,
+    engineTick: 0
+  });
+}
+
+function spawnSmartBomb() {
+  const t = pickTarget();
+  if (!t) return;
+  const sx = Math.random() * W;
+  const dx = t.x - sx, dy = t.y, dist = Math.hypot(dx, dy) || 1;
+  // Smart bombs slightly slower than regular missiles (arcade accurate)
+  const spd = waveSpeed() * 1.1;
+  smartBombs.push({
+    x: sx, y: 0,
+    vx: dx/dist*spd, vy: dy/dist*spd,
+    tx: t.x, ty: t.y,
+    alive: true, col: '#ff44ff',
+    trail: [],
+    evasion: 0,
+    // Avoidance radius 20-30px as per arcade spec
+    avoidR: (22 + Math.random()*8) * SC
+  });
+}
+
+function splitMirv(m) {
+  m.dead = true;
+  const targets = [
+    ...cities.filter(c => c.alive).map(c => ({ x: c.x, y: GY })),
+    ...batteries.filter(b => b.alive).map(b => ({ x: b.x, y: b.y }))
+  ];
+  if (!targets.length) return;
+  const count = 2 + Math.floor(Math.random() * 2);
+  for (let i = 0; i < count; i++) {
+    const t = targets[Math.floor(Math.random() * targets.length)];
+    const dx = t.x - m.x, dy = t.y - m.y, d = Math.hypot(dx, dy) || 1;
+    const spd = (0.55 + wave * 0.15) * SC * (0.6 + Math.random() * 0.8);
+    emis.push({
+      x: m.x, y: m.y, tx: t.x, ty: t.y,
+      vx: dx/d * spd, vy: dy/d * spd,
+      trail: m.trail.slice(-6), col: m.col,
+      isMirv: false, splitY: 0, dead: false
+    });
+  }
+}
+
+function spawnMushroom(x) {
+  mushrooms.push({x, baseY:GY, age:0, cloudTop:GY,
+    stemH:0, maxStemH:110*SC, capR:0, maxCapR:52*SC, capH:0,
+    neckR:5*SC, anvilR:0, skirtR:0, skirtAlpha:0, alpha:1});
+}
+
+// ====== EXPLOSIONS ======
+function explode(x, y, maxR, col, player, noParticles) {
+  exps.push({ x, y, r: 3, maxR, col, player, alpha: 1, growing: true, hold: 0 });
+  if (noParticles) return;
+  const count = player ? 8 : 14;
+  for (let i = 0; i < count; i++) {
+    const a = Math.random() * Math.PI * 2, spd = (1 + Math.random()*3) * SC;
+    parts.push({ x, y, vx: Math.cos(a)*spd, vy: Math.sin(a)*spd,
+                 life: 1, decay: 0.025 + Math.random()*0.03, col, r: 1.8*SC });
+  }
+}
+
+// ====== UPDATE ======
+function update() {
+
+  // ── WAVE ANNOUNCE ──
+  if (phase === 'waveannounce') {
+    phaseTimer++;
+    if (phaseTimer === 1) { /* siren removed */ }
+    if (phaseTimer >= 180) {
+      phase = 'playing';
+      phaseTimer = 0;
+      initWave();
+    }
+    return;
+  }
+
+  // ── ATTRACT MODE ──
+  if (phase === 'attract') {
+    attractTimer++;
+    // Auto-fire randomly at enemy missiles
+    if (attractTimer % 40 === 0 && emis.length > 0) {
+      const target = emis[Math.floor(Math.random() * emis.length)];
+      if (!target.dead) fire(target.x + (Math.random()-0.5)*60*SC, target.y + (Math.random()-0.5)*40*SC);
+    }
+    // Spawn enemies slowly for demo
+    if (activeEnemyCount() < MAX_ACTIVE_ENEMIES) {
+      launchTimer--;
+      if (launchTimer <= 0 && spawned < toSpawn) {
+        spawnEnemy(); spawned++;
+        launchTimer = 20 + Math.floor(Math.random() * 40);
+      }
+    }
+    // Move enemy missiles (simplified - just move and trail)
+    for (let i = emis.length-1; i >= 0; i--) {
+      const m = emis[i];
+      if (m.dead) { m.trail.splice(0,4); if(!m.trail.length) emis.splice(i,1); continue; }
+      m.x += m.vx; m.y += m.vy;
+      m.trail.push({x:m.x,y:m.y}); if(m.trail.length>220) m.trail.shift();
+      if(m.y >= GY) { m.dead=true; explode(m.x,GY,44*SC,m.col,false); }
+    }
+    for (let i = pmis.length-1; i >= 0; i--) {
+      const m = pmis[i];
+      if (m.done || m.bonus) { if(m.done){m.trail.splice(0,4); if(!m.trail.length) pmis.splice(i,1);} continue; }
+      m.x += m.vx; m.y += m.vy;
+      m.trail.push({x:m.x,y:m.y}); if(m.trail.length>55) m.trail.shift();
+      if (Math.hypot(m.x-m.tx,m.y-m.ty) < 6*SC) { m.done=true; explode(m.tx,m.ty,72*SC,m.col,true); }
+    }
+    for (let i=exps.length-1; i>=0; i--) {
+      const e=exps[i];
+      if(e.growing){e.r+=1.9*SC; if(e.r>=e.maxR){e.r=e.maxR;e.growing=false;e.hold=22;}}
+      else if(e.hold>0){e.hold--;}
+      else{e.r-=0.9*SC; e.alpha-=0.016; if(e.alpha<=0){exps.splice(i,1);continue;}}
+      if(e.growing) for(const m of emis){if(!m.dead&&Math.hypot(m.x-e.x,m.y-e.y)<=e.r){m.dead=true;explode(m.x,m.y,26*SC,m.col,false);}}
+    }
+    for(let i=parts.length-1;i>=0;i--){const p=parts[i];p.x+=p.vx;p.y+=p.vy;p.vy+=0.06*SC;p.life-=p.decay;if(p.life<=0)parts.splice(i,1);}
+    updateMushrooms();
+    // Return to title after 12 seconds
+    if (attractTimer > 720) { phase='title'; ov.style.display='flex'; }
+    return;
+  }
+
+  // ── PLAYING ──
+  if (phase === 'playing') {
+
+    // ── ARCADE LAUNCH ALGORITHM ──
+    // Respect 8-object limit; random 20-60 frame timer (arcade accurate)
+    if (spawned < toSpawn) {
+      if (activeEnemyCount() < MAX_ACTIVE_ENEMIES) {
+        launchTimer--;
+        if (launchTimer <= 0) {
+          spawnEnemy();
+          spawned++;
+          launchTimer = 20 + Math.floor(Math.random() * 40);
+        }
+      }
+    }
+
+    // ── BOMBER: max 1, wave 3+, only while missiles still launching ──
+    if (!hasBomber && wave >= 3 && spawned < toSpawn && activeEnemyCount() < MAX_ACTIVE_ENEMIES) {
+      if (Math.random() < bomberChance) spawnBomber();
+    }
+
+    // ── SATELLITE: max 1, wave 5+, only while missiles still launching ──
+    if (!hasSatellite && wave >= 5 && spawned < toSpawn && activeEnemyCount() < MAX_ACTIVE_ENEMIES) {
+      if (Math.random() < satelliteChance) spawnSatellite();
+    }
+
+    // ── SMART BOMBS: wave 6+, only while missiles still launching ──
+    if (wave >= 6 && spawned < toSpawn && activeEnemyCount() < MAX_ACTIVE_ENEMIES && Math.random() < 0.004) {
+      spawnSmartBomb();
+    }
+
+    // Move satellites
+    for (let i = satellites.length-1; i >= 0; i--) {
+      const s = satellites[i];
+      if (!s.alive) { hasSatellite=false; satellites.splice(i,1); continue; }
+      s.x += s.vx;
+      s.blipTick++;
+      if (s.blipTick % 90 === 0) sndSatelliteBlip();
+      // Drop missiles at designated X positions
+      if (s.dropped < s.dropCount) {
+        const nextDrop = s.dropAt[s.dropped];
+        const passed = s.vx > 0 ? s.x >= nextDrop : s.x <= nextDrop;
+        if (passed && activeEnemyCount() < MAX_ACTIVE_ENEMIES) {
+          const t = pickTarget();
+          if (t) {
+            const dx=t.x-s.x, dy=t.y-s.y, dist=Math.hypot(dx,dy)||1;
+            const spd=waveSpeed()*0.8;
+            emis.push({x:s.x,y:s.y,tx:t.x,ty:t.y,vx:dx/dist*spd,vy:dy/dist*spd,
+              trail:[],col:s.col,isMirv:false,splitY:0,dead:false});
+            s.dropped++;
+          }
+        }
+      }
+      if (s.x < -80*SC || s.x > W+80*SC) { hasSatellite=false; satellites.splice(i,1); }
+    }
+
+    // Move bombers
+    for (let i = bombers.length-1; i >= 0; i--) {
+      const b = bombers[i];
+      if (!b.alive) { hasBomber=false; bombers.splice(i,1); continue; }
+      b.x += b.vx;
+      b.engineTick++;
+      if (b.engineTick % 25 === 0) sndBomberEngine();
+      b.dropTick--;
+      if (b.dropTick <= 0 && b.dropped < b.maxDrops && activeEnemyCount() < MAX_ACTIVE_ENEMIES) {
+        b.dropTick = b.dropEvery;
+        b.dropped++;
+        const t = pickTarget();
+        if (t) {
+          const dx=t.x-b.x, dy=t.y-b.y, dist=Math.hypot(dx,dy)||1;
+          const spd=waveSpeed()*0.7;
+          emis.push({x:b.x,y:b.y,tx:t.x,ty:t.y,vx:dx/dist*spd,vy:dy/dist*spd,
+            trail:[],col:b.col,isMirv:false,splitY:0,dead:false});
+        }
+      }
+      if (b.x < -100*SC || b.x > W+100*SC) { hasBomber=false; bombers.splice(i,1); }
+    }
+
+    // Move smart bombs - arcade avoidance: reverse direction when explosion overlaps avoidR
+    for (let i = smartBombs.length-1; i >= 0; i--) {
+      const sb = smartBombs[i];
+      if (!sb.alive) { smartBombs.splice(i,1); continue; }
+      let evading = false;
+      for (const e of exps) {
+        if (!e.growing) continue;
+        if (Math.hypot(sb.x-e.x, sb.y-e.y) < sb.avoidR + e.r) {
+          if (sb.evasion === 0) {
+            sb.vx = -sb.vx * 0.8;
+            sb.vy = Math.abs(sb.vy) * -0.5; // bounce upward
+            sndSmartBombEvade();
+          }
+          sb.evasion = 45;
+          evading = true;
+          break;
+        }
+      }
+      if (sb.evasion > 0) sb.evasion--;
+      if (!evading && sb.evasion === 0) {
+        const dx=sb.tx-sb.x, dy=sb.ty-sb.y, dist=Math.hypot(dx,dy)||1;
+        const spd=Math.hypot(sb.vx,sb.vy)||waveSpeed()*1.1;
+        sb.vx += (dx/dist*spd - sb.vx)*0.03;
+        sb.vy += (dy/dist*spd - sb.vy)*0.03;
+        if (sb.vy < 0.2*SC) sb.vy = 0.2*SC;
+      }
+      sb.x += sb.vx; sb.y += sb.vy;
+      sb.trail.push({x:sb.x,y:sb.y}); if(sb.trail.length>120) sb.trail.shift();
+      if (sb.y >= GY) {
+        sb.alive = false;
+        explode(sb.x,GY,44*SC,sb.col,false);
+        spawnMushroom(sb.x);
+        const br=44*SC;
+        cities.forEach(c=>{if(c.alive&&Math.abs(c.x-sb.x)<br)c.alive=false;});
+        batteries.forEach(bt=>{if(bt.alive&&Math.abs(bt.x-sb.x)<br){bt.alive=false;sndBatDie();updateAmmoUI();}});
+        sndCity();
+      }
+    }
+    for (let i=smartBombs.length-1; i>=0; i--) {
+      const sb=smartBombs[i];
+      if (!sb.alive) { sb.trail.splice(0,4); if(!sb.trail.length) smartBombs.splice(i,1); }
+    }
+
+    // Move enemy missiles
+    for (let i = emis.length - 1; i >= 0; i--) {
+      const m = emis[i];
+      if (m.dead) continue;
+      m.x += m.vx; m.y += m.vy;
+      m.trail.push({ x: m.x, y: m.y });
+      if (m.trail.length > 220) m.trail.shift();
+
+      if (m.isMirv && m.y >= m.splitY) { splitMirv(m); continue; }
+
+      if (m.y >= GY) {
+        m.dead = true;
+        explode(m.x, GY, 44*SC, m.col, false);
+        spawnMushroom(m.x);
+        const br = 44 * SC;
+        let hitCity = false;
+        cities.forEach(c => {
+          if (c.alive && Math.abs(c.x - m.x) < br) {
+            c.alive = false;
+            hitCity = true;
+          }
+        });
+        if (hitCity) sndCity(); else sndCity(); // all ground impacts = big detonation
+        batteries.forEach(b => {
+          if (b.alive && Math.abs(b.x - m.x) < br) { b.alive = false; sndBatDie(); updateAmmoUI(); }
+        });
+      }
+    }
+
+    // Move player missiles
+    for (let i = pmis.length - 1; i >= 0; i--) {
+      const m = pmis[i];
+      if (m.done || m.bonus) continue;
+      m.x += m.vx; m.y += m.vy;
+      m.trail.push({ x: m.x, y: m.y });
+      if (m.trail.length > 55) m.trail.shift();
+      if (Math.hypot(m.x - m.tx, m.y - m.ty) < 6*SC) {
+        m.done = true;
+        explode(m.tx, m.ty, 72*SC, m.col, true);
+        sndPlayerBoom();
+      }
+    }
+
+    // Grow/shrink explosions
+    for (let i = exps.length - 1; i >= 0; i--) {
+      const e = exps[i];
+      if (e.growing) {
+        e.r += 1.9 * SC;
+        if (e.r >= e.maxR) {
+          e.r = e.maxR;
+          e.growing = false;
+          e.hold = 22; // hold at max radius for ~22 frames before shrinking
+        }
+      } else if (e.hold > 0) {
+        e.hold--;
+      } else {
+        e.r     -= 0.9 * SC;  // slower shrink = more generous intercept window
+        e.alpha -= 0.016;     // slower fade ~60 frames to disappear
+        if (e.alpha <= 0) { exps.splice(i, 1); continue; }
+      }
+      // Intercept enemy missiles during grow AND hold phases
+      if (e.growing || e.hold > 0) {
+        for (const m of emis) {
+          if (m.dead) continue;
+          if (Math.hypot(m.x - e.x, m.y - e.y) <= e.r) {
+            m.dead = true;
+            score += 25;
+            explode(m.x, m.y, 26*SC, m.col, false);
+            sndBoom(false);
+            updateHUD();
+          }
+        }
+        // Intercept satellites
+        for (const s of satellites) {
+          if (!s.alive) continue;
+          if (Math.hypot(s.x-e.x, s.y-e.y) <= e.r) {
+            s.alive = false;
+            score += s.points;
+            explode(s.x, s.y, 30*SC, s.col, false);
+            sndBoom(true);
+            updateHUD();
+          }
+        }
+        // Intercept bombers
+        for (const b of bombers) {
+          if (!b.alive) continue;
+          if (Math.hypot(b.x-e.x, b.y-e.y) <= e.r) {
+            b.alive = false;
+            score += b.points;
+            explode(b.x, b.y, 40*SC, b.col, false);
+            sndBoom(true);
+            updateHUD();
+          }
+        }
+        // Intercept smart bombs
+        for (const sb of smartBombs) {
+          if (!sb.alive) continue;
+          if (Math.hypot(sb.x-e.x, sb.y-e.y) <= e.r) {
+            sb.alive = false;
+            score += 125;
+            explode(sb.x, sb.y, 30*SC, sb.col, false);
+            sndBoom(false);
+            updateHUD();
+          }
+        }
+      }
+    }
+
+    // Particles
+    for (let i = parts.length - 1; i >= 0; i--) {
+      const p = parts[i];
+      p.x += p.vx; p.y += p.vy; p.vy += 0.06*SC; p.life -= p.decay;
+      if (p.life <= 0) parts.splice(i, 1);
+    }
+
+    // Drain trails on dead missiles then remove them
+    for (let i = emis.length - 1; i >= 0; i--) {
+      const m = emis[i];
+      if (m.dead) {
+        m.trail.splice(0, 4);
+        if (m.trail.length === 0) emis.splice(i, 1);
+      }
+    }
+    for (let i = pmis.length - 1; i >= 0; i--) {
+      const m = pmis[i];
+      if (m.done) {
+        m.trail.splice(0, 4);
+        if (m.trail.length === 0) pmis.splice(i, 1);
+      }
+    }
+
+    // Update mushroom clouds
+    updateMushrooms();
+
+    // Wave clear: wait for all enemies dead AND all explosions/particles finished
+    const aliveCount = emis.filter(m => !m.dead).length
+                     + smartBombs.filter(s => s.alive).length;
+    if (spawned >= toSpawn && aliveCount === 0 && exps.length === 0 && parts.length === 0) {
+      phase = 'waveend';
+      phaseTimer = 0;
+    }
+
+    // Check game over - but wait for all explosions and mushroom clouds to finish
+    if (cities.every(c => !c.alive)) {
+      const stillActive = exps.length > 0 || mushrooms.length > 0 || parts.length > 0;
+      if (!stillActive) {
+        if (cityBank > 0) {
+          applyBankedCities();
+        } else {
+          phase = 'gameover';
+          phaseTimer = 0;
+        }
+      }
+    }
+  }
+
+  // ── WAVE END DELAY ──
+  else if (phase === 'waveend') {
+    phaseTimer++;
+    updateMushrooms();
+    // Drain trails only - no force-fading explosions
+    for (let i = emis.length-1; i >= 0; i--) {
+      const m = emis[i]; m.trail.splice(0, 4);
+      if (m.trail.length === 0) emis.splice(i, 1);
+    }
+    for (let i = pmis.length-1; i >= 0; i--) {
+      const m = pmis[i]; m.trail.splice(0, 4);
+      if (m.trail.length === 0) pmis.splice(i, 1);
+    }
+    if (phaseTimer >= 55) {
+      if (cities.every(c => !c.alive) && cityBank === 0) {
+        phase = 'gameover';
+        phaseTimer = 0;
+      } else {
+        startBonus();
+      }
+    }
+  }
+
+  // ── BONUS ──
+  else if (phase === 'bonus') {
+    bonusTick++;
+    updateMushrooms();
+
+    // Animate bonus label flashes (float upward and fade)
+    for (let i = bonusLabelFlashes.length-1; i >= 0; i--) {
+      const f = bonusLabelFlashes[i];
+      f.y  += f.vy;
+      f.alpha -= f.big ? 0.007 : 0.012;
+      if (f.alpha <= 0) bonusLabelFlashes.splice(i, 1);
+    }
+
+    // Stage 0: fire off remaining missiles one by one
+    if (bonusStage === 0) {
+      if (bonusTick % 8 === 0) {
+        // Find next battery with ammo
+        let fired = false;
+        for (const b of batteries) {
+          if (!b.alive || b.ammo <= 0) continue;
+          b.ammo--;
+          updateAmmoUI();
+          // Fire missile straight up off screen
+          const targetY = H * (0.08 + Math.random() * 0.42); // random between top 8% and middle
+          pmis.push({
+            x: b.x, y: b.y,
+            tx: b.x + (Math.random()-0.5)*W*0.6, ty: targetY,
+            vx: (Math.random()-0.5)*3.5*SC, vy: -(3.5+Math.random()*2.5)*SC,
+            trail: [], col: b.col, done: false,
+            bonus: true, explodeY: targetY
+          });
+          score += 5;
+          bonusLabelFlashes.push({ x: b.x, y: b.y - 20*SC, text: '+5', alpha: 1, vy: -0.8*SC });
+          updateHUD();
+          sndLaunch(b.idx);
+          fired = true;
+          break;
+        }
+        if (!fired) {
+          // All missiles spent - move to city stage after short pause
+          if (bonusTick > 20) { bonusStage = 1; bonusTick = 0; }
+        }
+      }
+    }
+
+    // Stage 1: award cities one by one with label pop
+    else if (bonusStage === 1) {
+      if (bonusTick === 1) sndFanfare();
+      if (bonusTick % 40 === 10) {
+        // Find next unscored alive city
+        const city = bonusCities.find(c => !c.scored);
+        if (city) {
+          city.scored = true;
+          score += 100;
+          bonusLabelFlashes.push({ x: city.x, y: GY - 30*SC, text: 'CITY  100 PTS', alpha: 1, vy: -1.4*SC, big: true });
+          updateHUD();
+          sndFanfare();
+        } else {
+          // All cities awarded - short pause then next wave
+          if (bonusTick > 60) { bonusStage = 2; bonusTick = 0; }
+        }
+      }
+    }
+
+    // Stage 2: show bonus city announcement if earned, then advance
+    else if (bonusStage === 2) {
+      if (bonusTick === 1) {
+        checkBonusCity(); // all bonus points now added - calculate entitlement
+        if (cityBank > 0) sndFanfare();
+      }
+      if (bonusTick > 90) nextWave();
+    }
+
+    // Move bonus missiles - explode at target height
+    for (let i = pmis.length-1; i >= 0; i--) {
+      const m = pmis[i];
+      if (!m.bonus) continue;
+      if (m.done) { m.trail.splice(0,4); if(!m.trail.length) pmis.splice(i,1); continue; }
+      m.x += m.vx; m.y += m.vy;
+      m.trail.push({x:m.x,y:m.y}); if(m.trail.length>40) m.trail.shift();
+      if (m.y <= m.explodeY) {
+        m.done = true;
+        explode(m.x, m.y, 72*SC, m.col, true, true);
+        sndPlayerBoom();
+      }
+    }
+
+    // Grow/shrink bonus explosions
+    for (let i = exps.length-1; i >= 0; i--) {
+      const e = exps[i];
+      if (e.growing) {
+        e.r += 1.9*SC;
+        if (e.r >= e.maxR) { e.r = e.maxR; e.growing = false; e.hold = 22; }
+      } else if (e.hold > 0) {
+        e.hold--;
+      } else {
+        e.r -= 0.9*SC; e.alpha -= 0.016;
+        if (e.alpha <= 0) exps.splice(i, 1);
+      }
+    }
+    // Update particles
+    for (let i = parts.length-1; i >= 0; i--) {
+      const p = parts[i];
+      p.x+=p.vx; p.y+=p.vy; p.vy+=0.08*SC; p.alpha-=0.022;
+      if (p.alpha<=0) parts.splice(i,1);
+    }
+  }
+
+  // ── GAME OVER ──
+  else if (phase === 'gameover') {
+    phaseTimer++;
+    if (phaseTimer === 90) showGameOver();
+  }
+}
+
+let bonusCityAnnounce = 0;
+
+function checkBonusCity() {
+  // While loop catches multiple thresholds crossed in one wave
+  while (score >= nextBonusCityAt) {
+    nextBonusCityAt += 4000;
+    cityBank++;
+    bonusCityAnnounce = 180;
+    sndFanfare();
+  }
+}
+
+// Apply banked cities to dead slots - called at start of each wave
+function applyBankedCities() {
+  while (cityBank > 0) {
+    const dead = cities.find(c => !c.alive);
+    if (!dead) break; // no free slots, keep in bank
+    dead.alive = true;
+    cityBank--;
+  }
+}
+
+function startBonus() {
+  phase = 'bonus';
+  bonusTick = 0;
+  bonusStage = 0;
+  bonusFiredCount = 0;
+  bonusLabelFlashes = [];
+  // Build city list for awarding
+  bonusCities = cities.map(c => ({ x: c.x, alive: c.alive, scored: false }))
+                      .filter(c => c.alive);
+  // Missiles are fired directly from batteries - no pre-queue needed
+  updateAmmoUI();
+}
+
+function nextWave() {
+  wave++;
+  phase = 'waveannounce';
+  phaseTimer = 0;
+  emis=[]; pmis=[]; exps=[]; parts=[]; mushrooms=[];
+  satellites=[]; bombers=[]; smartBombs=[];
+  hasBomber=false; hasSatellite=false;
+  batteries.forEach(b => { b.alive = true; b.ammo = MAX_AMMO; });
+  applyBankedCities();
+  wavePalette = WAVE_PALETTES[(wave-1) % WAVE_PALETTES.length];
+  updateAmmoUI();
+}
+
+function showGameOver() {
+  if (score > hiScore) {
+    hiScore = score;
+    localStorage.setItem('mc_hi', hiScore);
+  }
+  ov.style.display = 'flex';
+  ov.innerHTML = `
+    <h1>GAME OVER</h1>
+    <div class="osub">THE MISSILES WIN</div>
+    <div class="osc">SCORE: ${score}</div>
+    <div class="ohi">HI-SCORE: ${hiScore}</div>
+    <button class="obtn" onclick="startGame()">PLAY AGAIN</button>
+    <div class="oinfo">WAVE REACHED: ${wave}<br>CITIES LOST: ${cities.filter(c=>!c.alive).length}</div>
+  `;
+}
+
+// ====== DRAW ======
+function drawStars() {
+  stars.forEach(s => {
+    s.phase += s.spd;
+    ctx.globalAlpha = 0.35 + 0.65 * Math.abs(Math.sin(s.phase));
+    ctx.fillStyle = '#fff';
+    ctx.beginPath(); ctx.arc(s.x, s.y, s.r, 0, Math.PI*2); ctx.fill();
+  });
+  ctx.globalAlpha = 1;
+}
+
+function drawGround() {
+  // Sky gradient using wave palette
+  const skyGrad = ctx.createLinearGradient(0,0,0,GY);
+  skyGrad.addColorStop(0, wavePalette[0]);
+  skyGrad.addColorStop(1, wavePalette[1]);
+  ctx.fillStyle = skyGrad;
+  ctx.fillRect(0,0,W,GY);
+
+  ctx.fillStyle = wavePalette[2];
+  mountains.forEach(m => {
+    ctx.beginPath();
+    ctx.moveTo(m.x*W - W*0.075, GY);
+    ctx.lineTo(m.x*W, GY - m.h*H);
+    ctx.lineTo(m.x*W + W*0.075, GY);
+    ctx.fill();
+  });
+  ctx.fillStyle = wavePalette[2];
+  ctx.fillRect(0, GY, W, H - GY);
+  ctx.strokeStyle = wavePalette[3];
+  ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(0, GY); ctx.lineTo(W, GY); ctx.stroke();
+}
+
+function updateMushrooms() {
+  for (let i = mushrooms.length - 1; i >= 0; i--) {
+    const m = mushrooms[i];
+    m.age++;
+
+    // The whole cloud rises as one unit - cap always at the top
+    const riseSpeed = 1.6 * SC;
+    if (m.cloudTop > m.baseY - m.maxStemH) {
+      m.cloudTop -= riseSpeed;
+    }
+
+    // Stem height is always distance from ground to cloud top
+    m.stemH = m.baseY - m.cloudTop;
+
+    // Cap expands from the start - always sitting on top of the stem
+    const growFraction = Math.min(1, m.stemH / (m.maxStemH * 0.7));
+    m.capR  = m.maxCapR  * growFraction;
+    m.capH  = m.capR * 0.5;
+    m.anvilR = m.maxCapR * 1.55 * Math.min(1, m.stemH / m.maxStemH);
+
+    // Neck pinch width
+    m.neckR = (5 + Math.sin(m.age * 0.06) * 1.2) * SC;
+
+    // Ground skirt spreads out
+    if (m.skirtR < m.maxCapR * 2.0) m.skirtR += 1.2 * SC;
+    m.skirtAlpha = Math.min(0.65, m.skirtR / (m.maxCapR * 1.4)) * m.alpha;
+
+    // Fade once fully risen
+    if (m.stemH >= m.maxStemH) {
+      m.alpha -= 0.003;
+    }
+    if (m.alpha <= 0) mushrooms.splice(i, 1);
+  }
+}
+
+function drawMushrooms() {
+  mushrooms.forEach(m => {
+    if (m.alpha <= 0 || m.stemH < 1) return;
+    ctx.save();
+
+    const a  = m.alpha;
+    const cx = m.x;
+    const capY = m.cloudTop;  // cap always crowns the top
+    const rw = m.capR;
+    const rh = m.capH || rw * 0.45;
+
+    // ── Ground skirt / shockwave dust ring ──
+    if (m.skirtR > 2) {
+      const sk = ctx.createRadialGradient(cx, m.baseY, m.neckR * 2, cx, m.baseY, m.skirtR);
+      sk.addColorStop(0,   `rgba(220,140,40,${a * m.skirtAlpha})`);
+      sk.addColorStop(0.4, `rgba(160,80,20,${a * m.skirtAlpha * 0.6})`);
+      sk.addColorStop(1,   'rgba(60,20,0,0)');
+      ctx.beginPath();
+      ctx.ellipse(cx, m.baseY, m.skirtR, m.skirtR * 0.2, 0, 0, Math.PI * 2);
+      ctx.fillStyle = sk;
+      ctx.fill();
+    }
+
+    // ── Stem column - wide at base, bezier-pinches to neck under cap ──
+    if (m.stemH > 2) {
+      const stemBaseW = 15 * SC;
+      ctx.beginPath();
+      ctx.moveTo(cx - stemBaseW, m.baseY);
+      ctx.bezierCurveTo(
+        cx - stemBaseW, m.baseY - m.stemH * 0.5,
+        cx - m.neckR,   capY + rh * 1.2,
+        cx - m.neckR,   capY + rh * 0.8
+      );
+      ctx.lineTo(cx + m.neckR, capY + rh * 0.8);
+      ctx.bezierCurveTo(
+        cx + m.neckR,   capY + rh * 1.2,
+        cx + stemBaseW, m.baseY - m.stemH * 0.5,
+        cx + stemBaseW, m.baseY
+      );
+      ctx.closePath();
+      const sg = ctx.createLinearGradient(cx - stemBaseW, 0, cx + stemBaseW, 0);
+      sg.addColorStop(0,    'rgba(30,10,0,0)');
+      sg.addColorStop(0.15, `rgba(150,65,10,${a * 0.85})`);
+      sg.addColorStop(0.4,  `rgba(210,120,25,${a * 0.9})`);
+      sg.addColorStop(0.5,  `rgba(255,190,70,${a})`);
+      sg.addColorStop(0.6,  `rgba(210,120,25,${a * 0.9})`);
+      sg.addColorStop(0.85, `rgba(150,65,10,${a * 0.85})`);
+      sg.addColorStop(1,    'rgba(30,10,0,0)');
+      ctx.fillStyle = sg;
+      ctx.fill();
+    }
+
+    // ── Torus cap - only draw once it has meaningful size ──
+    if (rw > 4 * SC) {
+
+      // Outer cauliflower lumps - nuclear clouds are lumpy not smooth
+      const lumpCount = 10;
+      for (let j = 0; j < lumpCount; j++) {
+        const angle = (j / lumpCount) * Math.PI * 2;
+        const lx = cx + Math.cos(angle) * rw * 0.9;
+        const ly = capY + Math.sin(angle) * rh * 0.85;
+        const lr = rw * (0.3 + 0.07 * Math.sin(j * 2.1));
+        const lg = ctx.createRadialGradient(lx, ly, 0, lx, ly, lr);
+        lg.addColorStop(0,   `rgba(240,155,45,${a * 0.95})`);
+        lg.addColorStop(0.5, `rgba(175,75,12,${a * 0.8})`);
+        lg.addColorStop(1,   'rgba(70,15,0,0)');
+        ctx.beginPath(); ctx.arc(lx, ly, lr, 0, Math.PI * 2);
+        ctx.fillStyle = lg; ctx.fill();
+      }
+
+      // Main torus body
+      const tg = ctx.createRadialGradient(cx, capY, rw * 0.18, cx, capY, rw * 1.1);
+      tg.addColorStop(0,    `rgba(255,240,180,${a * 0.25})`);
+      tg.addColorStop(0.35, `rgba(255,155,35,${a * 0.95})`);
+      tg.addColorStop(0.62, `rgba(195,65,8,${a * 0.9})`);
+      tg.addColorStop(0.88, `rgba(90,20,0,${a * 0.55})`);
+      tg.addColorStop(1,    'rgba(0,0,0,0)');
+      ctx.beginPath();
+      ctx.ellipse(cx, capY, rw, rh, 0, 0, Math.PI * 2);
+      ctx.fillStyle = tg; ctx.fill();
+
+      // Bright hot core
+      const ig = ctx.createRadialGradient(cx, capY - rh * 0.15, 0, cx, capY, rw * 0.58);
+      ig.addColorStop(0,   `rgba(255,255,225,${a * 0.95})`);
+      ig.addColorStop(0.4, `rgba(255,215,90,${a * 0.6})`);
+      ig.addColorStop(1,   'rgba(255,90,0,0)');
+      ctx.beginPath();
+      ctx.ellipse(cx, capY, rw * 0.52, rh * 0.52, 0, 0, Math.PI * 2);
+      ctx.fillStyle = ig; ctx.fill();
+
+      // Dark toroidal hole underneath - hollow donut look
+      const dg = ctx.createRadialGradient(cx, capY + rh * 0.35, 0, cx, capY + rh * 0.35, rw * 0.4);
+      dg.addColorStop(0,   `rgba(8,2,0,${a * 0.75})`);
+      dg.addColorStop(0.6, `rgba(25,6,0,${a * 0.35})`);
+      dg.addColorStop(1,   'rgba(0,0,0,0)');
+      ctx.beginPath();
+      ctx.ellipse(cx, capY + rh * 0.35, rw * 0.4, rh * 0.36, 0, 0, Math.PI * 2);
+      ctx.fillStyle = dg; ctx.fill();
+
+      // Anvil top - flat spreading layer above the torus
+      if (m.anvilR > 4) {
+        const ag = ctx.createRadialGradient(cx, capY - rh, 0, cx, capY - rh, m.anvilR);
+        ag.addColorStop(0,   `rgba(200,135,55,${a * 0.7})`);
+        ag.addColorStop(0.5, `rgba(135,70,18,${a * 0.5})`);
+        ag.addColorStop(1,   'rgba(50,12,0,0)');
+        ctx.beginPath();
+        ctx.ellipse(cx, capY - rh * 0.75, m.anvilR, m.anvilR * 0.16, 0, 0, Math.PI * 2);
+        ctx.fillStyle = ag; ctx.fill();
+      }
+    }
+
+    ctx.restore();
+  });
+}
+
+
+
+function drawCities() {
+  cities.forEach(c => {
+    if (!c.alive) return;
+    const x = c.x, y = GY, s = SC;
+
+    // Each city is a skyline of 5 varied buildings
+    const buildings = [
+      // [offsetX, height, width, hasAntenna, windowRows]
+      [-22, 55, 12, false, 3],
+      [-9,  72, 11, true,  4],
+      [ 2,  88, 13, true,  5],
+      [16,  60, 11, false, 3],
+      [28,  44, 10, false, 2],
+    ];
+
+    buildings.forEach(([bx, bh, bw, ant, wrows]) => {
+      const rx = x + bx*s, ry = y - bh*s, rw = bw*s, rh = bh*s;
+
+      // Building body - gradient from darker base to lighter top
+      const bg = ctx.createLinearGradient(rx, ry+rh, rx, ry);
+      bg.addColorStop(0, '#0a3060');
+      bg.addColorStop(1, '#1a6aaa');
+      ctx.fillStyle = bg;
+      ctx.fillRect(rx, ry, rw, rh);
+
+      // Building outline
+      ctx.strokeStyle = '#2288cc';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(rx, ry, rw, rh);
+
+      // Windows - dense grid, mostly lit
+      const ww = 2.2*s, wh = 2.2*s, wgapX = 3.5*s, wgapY = 4.5*s;
+      const cols = Math.floor((rw - 3*s) / wgapX);
+      const maxRows = Math.floor((rh - 8*s) / wgapY);
+      for (let row = 0; row < maxRows; row++) {
+        for (let col = 0; col < cols; col++) {
+          const wx = rx + 2*s + col * wgapX;
+          const wy = ry + 5*s + row * wgapY;
+          if (wy + wh > ry + rh - 2*s) continue;
+          // ~85% of windows lit, varied warm colours
+          const seed = (row * 13 + col * 7 + Math.floor(x * 0.1)) % 20;
+          let winCol;
+          if (seed < 3)       winCol = '#112244'; // dark / off
+          else if (seed < 10) winCol = '#ffee88'; // warm yellow
+          else if (seed < 14) winCol = '#ffe4aa'; // warm white
+          else if (seed < 17) winCol = '#aaddff'; // cool blue-white
+          else                winCol = '#ffcc44'; // amber
+          ctx.fillStyle = winCol;
+          ctx.fillRect(wx, wy, ww, wh);
+          // Tiny glow on lit windows
+          if (seed >= 3) {
+            ctx.fillStyle = winCol.replace(')', ',0.15)').replace('rgb','rgba') || 'rgba(255,220,100,0.15)';
+            ctx.fillRect(wx - s*0.5, wy - s*0.5, ww + s, wh + s);
+          }
+        }
+      }
+
+      // Rooftop detail - parapet line
+      ctx.fillStyle = '#2299dd';
+      ctx.fillRect(rx - s*0.5, ry - s, rw + s, s*1.5);
+
+      // Antenna
+      if (ant) {
+        ctx.strokeStyle = '#88ccff';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(rx + rw/2, ry - s);
+        ctx.lineTo(rx + rw/2, ry - 14*s);
+        ctx.stroke();
+        // Antenna tip blink dot
+        ctx.fillStyle = `rgba(255,80,80,${0.5 + 0.5*Math.abs(Math.sin(Date.now()*0.003 + x))})`;
+        ctx.beginPath();
+        ctx.arc(rx + rw/2, ry - 14*s, 1.8*s, 0, Math.PI*2);
+        ctx.fill();
+      }
+    });
+
+    // Road / base
+    ctx.fillStyle = '#224422';
+    ctx.fillRect(x - 26*s, y - 2*s, 62*s, 2*s);
+  });
+}
+
+
+function drawBatteries() {
+  batteries.forEach(b => {
+    if (!b.alive) return;
+    const x = b.x, y = b.y, s = SC;
+    const col = b.col;
+    const t = Date.now();
+
+    // ── Launch pad - reinforced concrete square ──
+    const padW = 38*s, padH = 8*s;
+    ctx.fillStyle = '#3a3a3a';
+    ctx.fillRect(x - padW/2, y - padH, padW, padH);
+    ctx.fillStyle = '#454545';
+    ctx.fillRect(x - padW/2 + s, y - padH + s, padW - 2*s, padH*0.5);
+    ctx.strokeStyle = '#666'; ctx.lineWidth = 1.5;
+    ctx.strokeRect(x - padW/2, y - padH, padW, padH);
+    // Centre circle on pad
+    ctx.strokeStyle = col; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.arc(x, y - padH/2, 8*s, 0, Math.PI*2); ctx.stroke();
+    ctx.strokeStyle = hexAlpha(col, 0.4); ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.arc(x, y - padH/2, 14*s, 0, Math.PI*2); ctx.stroke();
+
+    // ── The missile sitting on the pad ──
+    drawICBM(x, y - padH, col, -Math.PI/2, 36*s);
+
+    // ── Heat shimmer beneath nozzle ──
+    const shimmerAlpha = 0.3 + 0.2 * Math.abs(Math.sin(t * 0.008));
+    const shimmer = ctx.createRadialGradient(x, y - padH + 2*s, 0, x, y - padH + 2*s, 8*s);
+    shimmer.addColorStop(0, `rgba(255,200,50,${shimmerAlpha})`);
+    shimmer.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = shimmer;
+    ctx.beginPath(); ctx.arc(x, y - padH + 2*s, 8*s, 0, Math.PI*2); ctx.fill();
+
+    // ── Ammo count below ──
+    drawAmmoBelow(b);
+  });
+}
+
+
+function drawICBM(cx, cy, col, angle, size) {
+  // angle: -PI/2 = pointing up
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(angle + Math.PI/2); // rotate so "up" in local space = angle direction
+  const s = size;
+
+  // Body - elongated cylinder
+  const bodyGrad = ctx.createLinearGradient(-s*0.18, 0, s*0.18, 0);
+  bodyGrad.addColorStop(0,   'rgba(40,40,40,0.9)');
+  bodyGrad.addColorStop(0.3, col);
+  bodyGrad.addColorStop(0.5, 'rgba(255,255,255,0.3)');
+  bodyGrad.addColorStop(0.7, col);
+  bodyGrad.addColorStop(1,   'rgba(40,40,40,0.9)');
+  ctx.fillStyle = bodyGrad;
+  ctx.fillRect(-s*0.15, -s*0.5, s*0.3, s*0.75);
+
+  // Nose cone - sharp pointed tip
+  ctx.fillStyle = '#dddddd';
+  ctx.beginPath();
+  ctx.moveTo(0, -s*0.5);           // tip
+  ctx.lineTo(-s*0.15, -s*0.2);     // left shoulder
+  ctx.lineTo( s*0.15, -s*0.2);     // right shoulder
+  ctx.closePath();
+  ctx.fill();
+  // Nose shading
+  ctx.fillStyle = 'rgba(0,0,0,0.3)';
+  ctx.beginPath();
+  ctx.moveTo(0, -s*0.5);
+  ctx.lineTo(0, -s*0.2);
+  ctx.lineTo(s*0.15, -s*0.2);
+  ctx.closePath();
+  ctx.fill();
+
+  // Mid-body band / warhead section
+  ctx.fillStyle = '#cc2200';
+  ctx.fillRect(-s*0.15, -s*0.18, s*0.3, s*0.08);
+
+  // Fins - delta fins at the base
+  ctx.fillStyle = col;
+  // Left fin
+  ctx.beginPath();
+  ctx.moveTo(-s*0.15, s*0.2);
+  ctx.lineTo(-s*0.38, s*0.5);
+  ctx.lineTo(-s*0.15, s*0.5);
+  ctx.closePath();
+  ctx.fill();
+  // Right fin
+  ctx.beginPath();
+  ctx.moveTo( s*0.15, s*0.2);
+  ctx.lineTo( s*0.38, s*0.5);
+  ctx.lineTo( s*0.15, s*0.5);
+  ctx.closePath();
+  ctx.fill();
+
+  // Nozzle
+  ctx.fillStyle = '#444';
+  ctx.fillRect(-s*0.1, s*0.5, s*0.2, s*0.1);
+
+  ctx.restore();
+}
+
+function drawAmmoBelow(b) {
+  const total = MAX_AMMO;
+  const ammo  = b.ammo;
+  const icoW  = 9 * SC;
+  const icoH  = 16 * SC;
+  const gap   = 3 * SC;
+  const rowW  = total * (icoW + gap) - gap;
+  const startX = b.x - rowW / 2;
+  const baseY  = GY + 8 * SC;
+
+  for (let i = 0; i < total; i++) {
+    const ix = startX + i * (icoW + gap) + icoW/2;
+    const iy = baseY + icoH / 2;
+    if (i < ammo) {
+      drawICBM(ix, iy, b.col, -Math.PI/2, icoH);
+    } else {
+      // Spent - dim outline only
+      ctx.save();
+      ctx.globalAlpha = 0.18;
+      drawICBM(ix, iy, b.col, -Math.PI/2, icoH);
+      ctx.restore();
+    }
+  }
+}
+
+
+function drawTrail(trail, col, thickness) {
+  const n = trail.length;
+  if (n < 2) return;
+  for (let i = 1; i < n; i++) {
+    ctx.globalAlpha = (i / n) * 0.88;
+    ctx.strokeStyle = col;
+    ctx.lineWidth = Math.max(1, thickness * SC * (i / n));
+    ctx.beginPath();
+    ctx.moveTo(trail[i-1].x, trail[i-1].y);
+    ctx.lineTo(trail[i].x,   trail[i].y);
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawExplosions() {
+  exps.forEach(e => {
+    const r = Math.max(1, e.r);
+    if (e.player) {
+      // Outer glow fills full radius
+      const outer = ctx.createRadialGradient(e.x, e.y, 0, e.x, e.y, r);
+      outer.addColorStop(0,   `rgba(255,255,255,${e.alpha})`);
+      outer.addColorStop(0.25,`rgba(255,255,150,${e.alpha*0.95})`);
+      outer.addColorStop(0.6, `rgba(255,140,0,${e.alpha*0.85})`);
+      outer.addColorStop(0.85,`rgba(255,60,0,${e.alpha*0.6})`);
+      outer.addColorStop(1,   `rgba(180,0,0,${e.alpha*0.15})`);
+      ctx.fillStyle = outer;
+      ctx.beginPath(); ctx.arc(e.x, e.y, r, 0, Math.PI*2); ctx.fill();
+    } else {
+      const g = ctx.createRadialGradient(e.x, e.y, 0, e.x, e.y, r);
+      g.addColorStop(0,   `rgba(255,160,50,${e.alpha*0.9})`);
+      g.addColorStop(0.5, `rgba(200,20,0,${e.alpha*0.6})`);
+      g.addColorStop(1,   'rgba(0,0,0,0)');
+      ctx.fillStyle = g;
+      ctx.beginPath(); ctx.arc(e.x, e.y, r, 0, Math.PI*2); ctx.fill();
+      ctx.strokeStyle = `rgba(255,80,0,${e.alpha*0.5})`;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.arc(e.x, e.y, r, 0, Math.PI*2); ctx.stroke();
+    }
+  });
+}
+
+function drawParticles() {
+  parts.forEach(p => {
+    ctx.globalAlpha = p.life;
+    ctx.fillStyle = p.col;
+    ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, Math.PI*2); ctx.fill();
+  });
+  ctx.globalAlpha = 1;
+}
+
+function drawSatellites() {
+  satellites.forEach(s => {
+    if (!s.alive) return;
+    const x=s.x, y=s.y, sc=SC;
+    // Solar panels
+    ctx.fillStyle = '#224488';
+    ctx.fillRect(x-22*sc, y-3*sc, 14*sc, 6*sc);
+    ctx.fillRect(x+8*sc,  y-3*sc, 14*sc, 6*sc);
+    // Panel cells
+    ctx.strokeStyle='#4466aa'; ctx.lineWidth=0.8;
+    [-20,-15,-10,10,15,20].forEach(ox=>{
+      ctx.beginPath(); ctx.moveTo(x+ox*sc,y-3*sc); ctx.lineTo(x+ox*sc,y+3*sc); ctx.stroke();
+    });
+    // Body
+    const bg=ctx.createRadialGradient(x,y,0,x,y,8*sc);
+    bg.addColorStop(0,'#88ffff'); bg.addColorStop(1,'#006688');
+    ctx.fillStyle=bg;
+    ctx.fillRect(x-8*sc,y-5*sc,16*sc,10*sc);
+    // Dish
+    ctx.strokeStyle='#aaffff'; ctx.lineWidth=1.5;
+    ctx.beginPath(); ctx.arc(x,y-5*sc,5*sc,Math.PI,0); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(x,y-5*sc); ctx.lineTo(x,y-10*sc); ctx.stroke();
+    // Score label removed - too small on mobile
+    ctx.textAlign='left';
+  });
+}
+
+function drawBombers() {
+  bombers.forEach(b => {
+    if (!b.alive) return;
+    const x=b.x, y=b.y, s=SC;
+    const dir = b.vx > 0 ? 1 : -1;
+    // Fuselage
+    const fg=ctx.createLinearGradient(x-30*s*dir,y-4*s,x+30*s*dir,y+4*s);
+    fg.addColorStop(0,'#554422'); fg.addColorStop(0.5,'#aa8844'); fg.addColorStop(1,'#554422');
+    ctx.fillStyle=fg;
+    ctx.beginPath();
+    ctx.moveTo(x+30*s*dir, y);          // nose
+    ctx.lineTo(x+10*s*dir, y-4*s);
+    ctx.lineTo(x-28*s*dir, y-3*s);
+    ctx.lineTo(x-30*s*dir, y);           // tail
+    ctx.lineTo(x-28*s*dir, y+3*s);
+    ctx.lineTo(x+10*s*dir, y+4*s);
+    ctx.closePath(); ctx.fill();
+    // Wings - swept back
+    ctx.fillStyle='#886633';
+    ctx.beginPath();
+    ctx.moveTo(x-5*s*dir, y-3*s);
+    ctx.lineTo(x-20*s*dir, y-18*s);
+    ctx.lineTo(x-28*s*dir, y-16*s);
+    ctx.lineTo(x-15*s*dir, y-3*s);
+    ctx.closePath(); ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(x-5*s*dir, y+3*s);
+    ctx.lineTo(x-20*s*dir, y+18*s);
+    ctx.lineTo(x-28*s*dir, y+16*s);
+    ctx.lineTo(x-15*s*dir, y+3*s);
+    ctx.closePath(); ctx.fill();
+    // Engines - 2 under wings
+    [-1,1].forEach(side=>{
+      ctx.fillStyle='#443322';
+      ctx.fillRect(x+(-18*dir)*s, y+side*12*s-2*s, 12*s, 4*s);
+      // Engine glow
+      ctx.fillStyle=`rgba(255,160,40,${0.4+0.3*Math.abs(Math.sin(Date.now()*0.01+side))})`;
+      ctx.beginPath(); ctx.arc(x+(-18*dir+(-6*dir))*s, y+side*12*s, 3*s, 0, Math.PI*2); ctx.fill();
+    });
+    // Score label
+    ctx.fillStyle='#ffaa44'; ctx.font=`${Math.floor(9*s)}px 'Courier New'`;
+    ctx.textAlign='left';
+  });
+}
+
+function drawSmartBombs() {
+  smartBombs.forEach(sb => {
+    // Trail in green
+    drawTrail(sb.trail, '#00ff88', 2);
+    if (!sb.alive) return;
+    const t = Date.now();
+    const pulse = 0.5 + 0.5 * Math.abs(Math.sin(t * 0.012 + sb.x));
+    const angle = Math.atan2(sb.vy, sb.vx);
+
+    // Outer pulsing halo
+    const gr = ctx.createRadialGradient(sb.x, sb.y, 0, sb.x, sb.y, 26*SC*pulse);
+    gr.addColorStop(0,   `rgba(0,255,100,${0.7*pulse})`);
+    gr.addColorStop(0.5, `rgba(0,180,60,${0.3*pulse})`);
+    gr.addColorStop(1,   'rgba(0,0,0,0)');
+    ctx.fillStyle = gr;
+    ctx.beginPath(); ctx.arc(sb.x, sb.y, 26*SC*pulse, 0, Math.PI*2); ctx.fill();
+
+    // Draw as a rotating diamond/chevron - clearly NOT a missile
+    ctx.save();
+    ctx.translate(sb.x, sb.y);
+    ctx.rotate(angle + Math.PI/2);
+    const s = 14 * SC;
+
+    // Diamond body
+    ctx.beginPath();
+    ctx.moveTo(0, -s*1.8);      // nose
+    ctx.lineTo(s*0.8, 0);       // right
+    ctx.lineTo(0, s*0.7);       // tail
+    ctx.lineTo(-s*0.8, 0);      // left
+    ctx.closePath();
+    const dg = ctx.createLinearGradient(-s, 0, s, 0);
+    dg.addColorStop(0,   '#004422');
+    dg.addColorStop(0.4, '#00ff88');
+    dg.addColorStop(0.6, '#aaffcc');
+    dg.addColorStop(1,   '#004422');
+    ctx.fillStyle = dg;
+    ctx.fill();
+    ctx.strokeStyle = `rgba(0,255,136,${0.6+0.4*pulse})`;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    // Inner core bright spot
+    ctx.beginPath();
+    ctx.arc(0, -s*0.4, s*0.3, 0, Math.PI*2);
+    ctx.fillStyle = `rgba(180,255,220,${0.7+0.3*pulse})`;
+    ctx.fill();
+
+    // Chevron fin marks
+    ctx.strokeStyle = `rgba(0,200,80,0.8)`;
+    ctx.lineWidth = 1;
+    [-s*0.35, s*0.35].forEach(ox => {
+      ctx.beginPath();
+      ctx.moveTo(ox, s*0.1);
+      ctx.lineTo(ox > 0 ? s*0.7 : -s*0.7, s*0.4);
+      ctx.stroke();
+    });
+
+    ctx.restore();
+
+    ctx.shadowBlur = 0;
+    ctx.textAlign = 'left';
+  });
+}
+
+function drawWaveAnnounce() {
+  if (phase !== 'waveannounce') return;
+  const alpha = phaseTimer < 20 ? phaseTimer/20 : phaseTimer > 160 ? (180-phaseTimer)/20 : 1;
+  ctx.save(); ctx.globalAlpha = Math.max(0,Math.min(1,alpha));
+  // Dark overlay
+  ctx.fillStyle='rgba(0,0,0,0.65)';
+  ctx.fillRect(0,0,W,H);
+  ctx.textAlign='center';
+  // Wave number - big
+  ctx.font=`bold ${Math.floor(58*TSC)}px 'Courier New'`;
+  ctx.fillStyle=wavePalette[3] || '#ffffff';
+  ctx.shadowColor=wavePalette[3]; ctx.shadowBlur=24;
+  ctx.fillText(`WAVE ${wave}`, W/2, H/2 - 28*SC);
+  // Subtitle
+  ctx.font=`${Math.floor(22*TSC)}px 'Courier New'`;
+  ctx.fillStyle='#ff4444'; ctx.shadowColor='#ff4444'; ctx.shadowBlur=12;
+  ctx.fillText('INCOMING MISSILES', W/2, H/2 + 10*SC);
+  // Smart bomb warning on later waves
+  if (wave >= 4) {
+    ctx.font=`${Math.floor(17*TSC)}px 'Courier New'`;
+  if (wave >= 6) {
+    ctx.fillStyle='#00ff88'; ctx.shadowColor='#00ff88'; ctx.shadowBlur=8;
+    ctx.fillText('SMART BOMBS DETECTED', W/2, H/2 + 32*SC);
+    ctx.shadowBlur=0;
+  }
+  }
+  ctx.shadowBlur=0; ctx.restore();
+  ctx.textAlign='left';
+}
+
+function drawAttractOverlay() {
+  if (phase !== 'attract') return;
+  ctx.save(); ctx.globalAlpha=0.85;
+  ctx.fillStyle='rgba(0,0,0,0.4)'; ctx.fillRect(0,0,W,H);
+  ctx.globalAlpha=1;
+  ctx.textAlign='center';
+  ctx.font=`bold ${Math.floor(18*TSC)}px 'Courier New'`;
+  ctx.fillStyle='rgba(255,255,100,0.7)';
+  ctx.fillText('— DEMO MODE —', W/2, H*0.12);
+  ctx.textAlign='left'; ctx.restore();
+}
+
+function drawBonusCityAnnounce() {
+  // Show during gameplay (mid-wave earn) or bonus stage 2
+  const showMidGame = bonusCityAnnounce > 0 && phase === 'playing';
+  const showBonus   = phase === 'bonus' && bonusStage === 2 && cityBank > 0;
+  if (!showMidGame && !showBonus) {
+    if (bonusCityAnnounce > 0) bonusCityAnnounce--;
+    return;
+  }
+  if (bonusCityAnnounce > 0) bonusCityAnnounce--;
+
+  const alpha = showBonus ? 1 : (bonusCityAnnounce < 40 ? bonusCityAnnounce / 40 : 1);
+  const pulse = 0.7 + 0.3 * Math.abs(Math.sin(Date.now() * 0.008));
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.textAlign = 'center';
+  ctx.font = `bold ${Math.floor(34*TSC)}px 'Courier New'`;
+  ctx.fillStyle = `rgba(255,255,80,${pulse})`;
+  ctx.shadowColor = '#ffff00'; ctx.shadowBlur = 20;
+  ctx.fillText('BONUS CITY', W/2, H*0.45);
+  ctx.font = `${Math.floor(19*TSC)}px 'Courier New'`;
+  ctx.fillStyle = '#aaffaa';
+  ctx.shadowColor = '#88ff88'; ctx.shadowBlur = 10;
+  const msg = cityBank > 1 ? `▲  ${cityBank} CITIES RESTORED NEXT WAVE  ▲` : '▲  CITY RESTORED NEXT WAVE  ▲';
+  ctx.fillText(msg, W/2, H*0.45 + 30*SC);
+  ctx.shadowBlur = 0;
+  ctx.restore();
+  ctx.textAlign = 'left';
+}
+
+function drawBonusOverlay() {
+  if (phase !== 'bonus') return;
+
+  // Header
+  ctx.textAlign = 'center';
+  ctx.font = `bold ${Math.floor(24*TSC)}px 'Courier New'`;
+  ctx.fillStyle = '#ffff00';
+  ctx.shadowColor = '#ffff00'; ctx.shadowBlur = 12;
+  ctx.fillText('BONUS POINTS', W/2, H*0.12);
+  ctx.shadowBlur = 0;
+
+  // Stage label
+  ctx.font = `${Math.floor(13*TSC)}px 'Courier New'`;
+  if (bonusStage === 0) {
+    ctx.fillStyle = '#aaffaa';
+    ctx.fillText('MISSILE BONUS  5 PTS EACH', W/2, H*0.19);
+  } else if (bonusStage === 1) {
+    ctx.fillStyle = '#aaaaff';
+    ctx.fillText('CITY BONUS  100 PTS EACH', W/2, H*0.19);
+  }
+
+  // Surviving city indicators - flash white when scored
+  bonusCities.forEach(c => {
+    const scored = c.scored;
+    ctx.font = `bold ${Math.floor(15*TSC)}px 'Courier New'`;
+    ctx.fillStyle = scored ? '#ffffff' : '#446644';
+    ctx.shadowColor = scored ? '#88ff88' : 'none';
+    ctx.shadowBlur  = scored ? 8 : 0;
+    ctx.fillText('▲', c.x, GY - 80*SC);
+    ctx.shadowBlur = 0;
+  });
+
+  // Floating score labels
+  bonusLabelFlashes.forEach(f => {
+    ctx.globalAlpha = Math.max(0, f.alpha);
+    ctx.font = `bold ${Math.floor((f.big ? 17 : 13)*TSC)}px 'Courier New'`;
+    ctx.fillStyle = '#ffff44';
+    ctx.shadowColor = '#ffff00'; ctx.shadowBlur = 10;
+    ctx.fillText(f.text, f.x, f.y);
+    ctx.shadowBlur = 0;
+  });
+  ctx.globalAlpha = 1;
+  ctx.textAlign = 'left';
+}
+
+// ====== MAIN LOOP ======
+function loop() {
+  ctx.fillStyle = wavePalette[0] || '#00000a';
+  ctx.fillRect(0, 0, W, H);
+  drawStars();
+  drawGround();
+  update();
+
+  // Draw trails
+  emis.forEach(m => drawTrail(m.trail, m.col, 3.5));
+  pmis.forEach(m => drawTrail(m.trail, m.col, 1.5));
+  drawSmartBombs(); // includes smart bomb trails
+
+  // Enemy ICBM heads
+  emis.forEach(m => {
+    if (m.dead) return;
+    const angle = Math.atan2(m.vy, m.vx);
+    const pulse = 0.6 + 0.4 * Math.abs(Math.sin(Date.now() * 0.004 + m.x));
+    const glowR = 22 * SC * pulse;
+    const glow = ctx.createRadialGradient(m.x, m.y, 0, m.x, m.y, glowR);
+    glow.addColorStop(0,   hexAlpha(m.col, 0.7 * pulse));
+    glow.addColorStop(0.4, hexAlpha(m.col, 0.3 * pulse));
+    glow.addColorStop(1,   'rgba(0,0,0,0)');
+    ctx.fillStyle = glow;
+    ctx.beginPath(); ctx.arc(m.x, m.y, glowR, 0, Math.PI*2); ctx.fill();
+    drawICBM(m.x, m.y, m.col, angle, 28*SC);
+  });
+
+  // Player ICBM heads
+  pmis.forEach(m => {
+    if (m.done) return;
+    const angle = Math.atan2(m.vy, m.vx);
+    drawICBM(m.x, m.y, m.col, angle, 18*SC);
+    if (m.bonus) return; // no crosshair for bonus fireworks
+    ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+    ctx.lineWidth = 1.5;
+    const sz = 14*SC;
+    ctx.beginPath();
+    ctx.moveTo(m.tx-sz, m.ty); ctx.lineTo(m.tx+sz, m.ty);
+    ctx.moveTo(m.tx, m.ty-sz); ctx.lineTo(m.tx, m.ty+sz);
+    ctx.arc(m.tx, m.ty, sz*0.65, 0, Math.PI*2);
+    ctx.stroke();
+  });
+
+  drawSatellites();
+  drawBombers();
+  drawExplosions();
+  drawParticles();
+  drawMushrooms();
+  drawCities();
+  drawBatteries();
+  drawBonusOverlay();
+  drawBonusCityAnnounce();
+  drawWaveAnnounce();
+  drawAttractOverlay();
+  rafId = requestAnimationFrame(loop);
+}
+
+// ====== HUD / AMMO UI ======
+function updateHUD() {
+  document.getElementById('hs').textContent = score;
+  const hi = Math.max(hiScore, score);
+  document.getElementById('hh').textContent = hi;
+  const el = document.getElementById('ovhi');
+  if (el) el.textContent = 'HI-SCORE: ' + hi;
+}
+
+function updateAmmoUI() {
+  // Ammo is now drawn on canvas in drawBatteries/drawAmmoBelow - no DOM update needed
+}
+
+// ====== TITLE SCREEN INIT ======
+(function() {
+  layoutPositions();
+  genStars();
+  genMountains();
+  batteries = batPositions.map((x, i) => ({ x, y: GY-4*SC, ammo: MAX_AMMO, alive: true, col: BAT_COLORS[i], idx: i }));
+  cities    = cityPositions.map(x => ({ x, alive: true }));
+  updateHUD();
+  updateAmmoUI();
+  // Static render for title
+  ctx.fillStyle = '#00000a'; ctx.fillRect(0, 0, W, H);
+  drawStars(); drawGround(); drawCities(); drawBatteries();
+
+  // Launch attract mode after 8 seconds on title
+  setTimeout(() => {
+    if (phase !== 'title') return;
+    ov.style.display = 'none';
+    phase = 'attract';
+    attractTimer = 0;
+    wave = 1; score = 0;
+    emis=[]; pmis=[]; exps=[]; parts=[]; mushrooms=[];
+    satellites=[]; bombers=[]; smartBombs=[];
+    batteries = batPositions.map((x,i)=>({x,y:GY-4*SC,ammo:MAX_AMMO,alive:true,col:BAT_COLORS[i],idx:i}));
+    cities = cityPositions.map(x=>({x,alive:true}));
+    initWave();
+    if (!rafId) rafId = requestAnimationFrame(loop);
+  }, 8000);
+})();
+</script>
+</body>
+</html>
