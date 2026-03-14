@@ -1,21 +1,24 @@
-<!DOCTYPE html> 
+<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<meta name="screen-orientation" content="landscape">
 <title>LAST DEFENSE</title>
 <style>
 * { margin:0; padding:0; box-sizing:border-box; }
-body {
+html, body {
+  width:100%; height:100%;
   background:#000;
-  display:flex;
-  align-items:center;
-  justify-content:center;
-  min-height:100vh;
-  font-family:'Courier New', monospace;
   overflow:hidden;
   user-select:none;
   -webkit-user-select:none;
+  font-family:'Courier New', monospace;
+}
+body {
+  display:flex;
+  align-items:center;
+  justify-content:center;
 }
 #wrap { position:relative; }
 canvas { display:block; cursor:crosshair; touch-action:none; }
@@ -111,15 +114,25 @@ const wrap= document.getElementById('wrap');
 let W, H, GY, SC, TSC;
 
 function resize() {
-  const mw = Math.min(window.innerWidth,  900);
-  const mh = Math.min(window.innerHeight, 700);
-  if (mw/mh > 4/3) { H = mh; W = Math.floor(H*4/3); }
-  else              { W = mw; H = Math.floor(W*3/4); }
+  const sw = window.innerWidth;
+  const sh = window.innerHeight;
+  // Fill the full screen - use all available space
+  // Maintain 4:3 only if screen is taller than 4:3, otherwise use full width
+  if (sw / sh > 4/3) {
+    // Wider than 4:3 (landscape phone) - fill height, letterbox sides
+    H = sh;
+    W = Math.floor(H * 4/3);
+    // But if very wide (16:9+), just fill everything
+    if (sw / sh > 1.6) { W = sw; H = sh; }
+  } else {
+    // Taller than 4:3 (portrait) - fill width
+    W = sw;
+    H = Math.floor(W * 3/4);
+  }
   cv.width = W; cv.height = H;
   SC  = W / 900;
-  // TSC: text scale with a floor so text stays readable on small phones
-  TSC = Math.max(SC, 0.65);
-  GY = H - Math.floor(80*SC);
+  TSC = Math.max(SC, 0.55);
+  GY  = H - Math.floor(80*SC);
   wrap.style.width  = W + 'px';
   wrap.style.height = H + 'px';
 }
@@ -1133,6 +1146,7 @@ function update() {
     if (cities.every(c => !c.alive)) {
       const stillActive = exps.length > 0 || mushrooms.length > 0 || parts.length > 0;
       if (!stillActive) {
+        checkBonusCity(); // check score threshold before deciding fate
         if (cityBank > 0) {
           applyBankedCities();
         } else {
@@ -1157,12 +1171,7 @@ function update() {
       if (m.trail.length === 0) pmis.splice(i, 1);
     }
     if (phaseTimer >= 55) {
-      if (cities.every(c => !c.alive) && cityBank === 0) {
-        phase = 'gameover';
-        phaseTimer = 0;
-      } else {
-        startBonus();
-      }
+      startBonus(); // always run bonus to add missile/city points before checking game over
     }
   }
 
@@ -1233,10 +1242,17 @@ function update() {
     // Stage 2: show bonus city announcement if earned, then advance
     else if (bonusStage === 2) {
       if (bonusTick === 1) {
-        checkBonusCity(); // all bonus points now added - calculate entitlement
+        checkBonusCity(); // full wave score now known - check threshold
         if (cityBank > 0) sndFanfare();
       }
-      if (bonusTick > 90) nextWave();
+      if (bonusTick > 90) {
+        if (cities.every(c => !c.alive) && cityBank === 0) {
+          phase = 'gameover';
+          phaseTimer = 0;
+        } else {
+          nextWave();
+        }
+      }
     }
 
     // Move bonus missiles - explode at target height
